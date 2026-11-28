@@ -160,6 +160,82 @@ def write_players():
                   open(path, "w"), separators=(",", ":"))
 
 
+def merge_official(new, day, playing):
+    """Lay the NBA's own injury report over BDL's (BDL misses late game-day adds). Edits `new` in place."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from injuries import key
+    import nba_official_injuries as off
+    rep = off.latest(day, key)
+    if not rep:
+        return
+    by_key = {key(x["n"]): pid for pid, x in new.items()}
+    roster = None
+    for k, x in rep.items():
+        if k == "_url":
+            continue
+        pid = by_key.get(k)
+        if pid:   # BDL knows him: official status wins
+            if new[pid]["s"] != x["s"]:
+                new[pid]["s"], new[pid]["d"] = x["s"], (x["d"] + " (NBA report)")[:140]
+            continue
+        if x["s"] == "Available":
+            continue
+        if roster is None:   # name -> (id, team) for today's teams, only fetched if we need it
+            roster = {}
+            try:
+                for p in pages("/players/active", limit=12):
+                    tid = (p.get("team") or {}).get("id")
+                    if tid in playing:
+                        roster[key(pname(p))] = (str(p["id"]), tid, pname(p))
+            except Exception as e:
+                print(f"::warning::roster for NBA report: {e}")
+        hit = roster.get(k)
+        if hit:
+            new[hit[0]] = {"n": hit[2], "t": hit[1], "s": x["s"], "r": "", "d": (x["d"] + " (NBA report)")[:140]}
+        else:
+            print(f"NBA report: couldn't match {x['n']}")
+
+
+def _clock_secs(t):
+    m = re.search(r"(\d{1,2}):(\d{2})", str(t or ""))
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+
+def starter_check(games, all_lineups, teams, dnp_sent):
+    """Once a game is ~3 min in, flag any 'confirmed' starter with 0 minutes. Appends to dnp_sent."""
+    if not games:
+        return []
+    try:
+        boxes = api("/box_scores/live").get("data") or []
+    except Exception as e:
+        print(f"::warning::live box scores: {e}")
+        return []
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from injuries import key
+    out = []
+    for b in boxes:
+        per, left = b.get("period") or 0, _clock_secs(b.get("time"))
+        if per < 1 or (per == 1 and (left is None or left > 9 * 60)):
+            continue   # too early to tell
+        for side in ("home_team", "visitor_team"):
+            t = b.get(side) or {}
+            mins = {key(pname(p.get("player") or {})): str(p.get("min") or "0") for p in t.get("players") or []}
+            if not mins:
+                continue
+            for lu in all_lineups:
+                if lu.get("team_id") != t.get("id") or lu.get("status") != "confirmed":
+                    continue
+                for x in lu.get("lineup") or []:
+                    pl = x.get("player") or {}
+                    k, tag = key(pname(pl)), f"{t.get('id')}-{pl.get('id')}"
+                    if tag in dnp_sent or mins.get(k, "0") not in ("", "0", "00", "0:00", "00:00"):
+                        continue
+                    dnp_sent.append(tag)
+                    out.append(f"❌ {pname(pl)} ({teams.get(t.get('id'), '?')}): listed starter but hasn't played. "
+                               "Likely scratched, check your bets")
+    return out
+
+
 DISC_FOOT = "-# Overlay Wire · 18+ · Gamble responsibly · 1800 858 858"
 
 
@@ -247,6 +323,7 @@ def main():
             continue
         new[str(p["id"])] = {"n": pname(p), "t": p.get("team_id"), "s": r.get("status") or "",
                              "r": r.get("return_date") or "", "d": (r.get("description") or "")[:140]}
+    merge_official(new, day, playing)
     if not first_run:
         changes = []
         for pid, x in new.items():
@@ -260,6 +337,11 @@ def main():
             if pid not in new and o.get("t") in playing:
                 changes.append((8, f"🟢 {o['n']} ({teams.get(o['t'], '?')}): off the injury report (was {o['s']})"))
         inj_lines = [l for _, l in sorted(changes)]
+
+    # ---- tip-off check: a "confirmed" starter who isn't on the floor (BDL lineups can be stale) ----
+    dnp_sent = state.get("dnp", []) if state.get("day") == day else []
+    for line in starter_check(games, all_lineups, teams, dnp_sent):
+        inj_lines.insert(0, line)
 
     # ---- send ----
     if lineup_lines or inj_lines:
@@ -291,7 +373,13 @@ def main():
         if refresh_odds():
             last = datetime.now(timezone.utc).isoformat()
 
-    state = {"day": day, "lineups": sent, "injuries": new, "odds_refresh": last,
+    # poll every 2 min from 75 min before a tip-off until it starts (late scratches), else every 5
+    now = datetime.now(timezone.utc)
+    soon = any(timedelta(minutes=-5) < t - now <= timedelta(minutes=75) for t in tipdt.values())
+    with open(os.path.join(os.path.dirname(STATE) or ".", "sleep"), "w") as f:
+        f.write("120" if soon else "300")
+
+    state = {"day": day, "lineups": sent, "injuries": new, "odds_refresh": last, "dnp": dnp_sent,
              "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     json.dump(state, open(STATE, "w"), separators=(",", ":"))
     print(f"{day}: {len(games)} games, {len(lineup_lines)} lineup alerts, {len(inj_lines)} injury alerts"

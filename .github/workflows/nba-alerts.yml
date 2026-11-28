@@ -4,6 +4,8 @@ name: NBA alerts
 # "Open Discord" button on each alert. GitHub fires the cron late and unevenly (often 60-90 min apart), so
 # each run loops for up to ~170 min and the next run cancels it and takes over: no gaps. Checks every 5 min (public repo, so Actions minutes are free). Covers ~6am-4pm
 # Sydney time (AEDT): the US injury reports and every tip-off. Also publishes lineups.json for the site. Uses BALLDONTLIE only (no Odds API credits).
+# Also reads the NBA's official injury report PDF (BDL misses late game-day adds) and flags any
+# 'confirmed' starter with 0 minutes ~3 min after tip. Polls every 2 min in the 75 min before a tip-off.
 # Needs secrets: NBA_STATS_KEY (already set) and NTFY_TOPIC.
 # "Run workflow" with test ticked sends a test push.
 on:
@@ -48,7 +50,7 @@ jobs:
           TEST: ${{ inputs.test && '1' || '0' }}
           REPO_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
         run: |
-          pip install -q pywebpush || true
+          pip install -q pywebpush pdfplumber || true
           publish() {   # $1 = branch, then the files in st/ to put on it
             br="$1"; shift
             rm -rf pub && mkdir pub && for f in "$@"; do [ -f "st/$f" ] && cp "st/$f" pub/; done
@@ -67,5 +69,5 @@ jobs:
             [ -f st/lineups.json ] && publish lineups-data lineups.json players.json || true
             H=$(TZ=Australia/Sydney date +%H)
             if [ $(( $(date +%s) + 300 )) -ge $end ] || [ "$H" -ge 16 ] || [ "$H" -lt 6 ]; then break; fi
-            sleep 300
+            sleep $(cat st/sleep 2>/dev/null || echo 300)
           done
