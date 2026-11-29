@@ -43,6 +43,12 @@ COMBO_MIN = float(os.environ.get("COMBO_MIN", "6.0"))   # Pts + Reb / Pts + Ast 
 OVER_FORM = float(os.environ.get("OVER_FORM", "0.7"))   # main-line Overs: this hit rate over his last 15...
 OVER_MIN = float(os.environ.get("OVER_MIN", "6.0"))     # ...or this much edge
 COMBO = {"player_points_rebounds", "player_points_assists"}
+# NFL props (Nov 2026 bet log: 41-51, -25u on +3.8% "CLV"). The CLV there was mostly the alert's own edge
+# against an Aussie-consensus fair that never moved, so it proved nothing. Yardage ladders (0-4 rush yds,
+# 4-9 rec yds) and passing TDs did most of the damage. NFL now needs a Pinnacle fair price and a bigger edge.
+NFL_MIN = float(os.environ.get("NFL_MIN", "6.0"))
+NFL_BLOCK = {"player_pass_tds", "player_rush_yds", "player_reception_yds"}   # blocked as ladders (N+)
+NFL_BLOCK_ALL = {"player_pass_tds"}                                          # blocked on every line
 
 
 def refine(p, form=None, ladder=False):
@@ -59,6 +65,13 @@ def refine(p, form=None, ladder=False):
         if p["edge"] < GAME_MIN:
             return f"game market under {GAME_MIN:g}% edge"
         return None
+    if str(lg.get("sport_key") or "") == "americanfootball_nfl":
+        if mk in NFL_BLOCK_ALL or (ladder and mk in NFL_BLOCK):
+            return f"NFL {mk.replace('player_', '')}{' ladder' if ladder else ''} (losing market)"
+        if str(lg.get("src") or "") not in ("pin", "hot-pin"):
+            return "NFL prop without a Pinnacle price"
+        if p["edge"] < NFL_MIN:
+            return f"NFL prop under {NFL_MIN:g}% edge"
     if mk in COMBO and p["edge"] < COMBO_MIN:
         return f"combo prop under {COMBO_MIN:g}% edge"
     if lg.get("side") == "Over" and not ladder and p["edge"] < OVER_MIN:

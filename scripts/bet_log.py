@@ -36,6 +36,8 @@ MUTE_MIN, MUTE_CLV = 100, -1.0     # 100+ alerts with average CLV under -1% -> s
 # the window rolls, so a mute lifts by itself once the bad run ages out
 MK_MUTE_MIN, MK_MUTE_ROI, MK_MUTE_DAYS = 20, -15.0, 14
 GRADE_AFTER = timedelta(hours=2, minutes=30)   # look for a result this long after the start (only Final games count)
+CLOSE_MAX_AGE = timedelta(minutes=90)
+CLOSE_T_SINCE = "2026-11-30T00:00"   # bets logged before close_t existed keep their CLV as it was   # a "close" older than this at the start isn't a close: no CLV for it
 GIVE_UP = timedelta(days=4)        # no result by then: leave it CLV-only
 
 
@@ -421,8 +423,18 @@ def main():
         evs[("p", e["id"])] = e
     updated = 0
     for b in bets:
-        if _parse(b["start"]) <= now or b.get("closed"):
+        if b.get("closed"):
+            continue
+        if _parse(b["start"]) <= now:
             b["closed"] = True
+            # the last fair price we saw is only a closing price if it was seen near the start. Otherwise the
+            # "CLV" is just the alert's own edge against a price that was never re-checked (how NFL props
+            # showed +3.8% CLV while losing): keep it as clv_open, count no CLV.
+            if b.get("clv") is not None and b.get("close_t") is not None \
+                    and _parse(b["start"]) - _parse(b["close_t"]) > CLOSE_MAX_AGE:
+                b["clv_open"], b["clv"], b["clv_stale"] = b["clv"], None, True
+            elif b.get("clv") is not None and b.get("close_t") is None and b.get("t", "") >= CLOSE_T_SINCE:
+                b["clv_open"], b["clv"], b["clv_stale"] = b["clv"], None, True
             continue
         ev = evs.get(("p" if b.get("desc") else "g", b["ev"]))
         if not ev:
@@ -430,6 +442,7 @@ def main():
         fair, src, best = fair_now(ev, b)
         if fair:
             b["close"], b["close_src"] = fair, src
+            b["close_t"] = ev.get("fetched") or now.isoformat()   # props: when that game's prices were pulled
             b["clv"] = round((b["price"] / fair - 1) * 100, 2)
             updated += 1
         if best:
