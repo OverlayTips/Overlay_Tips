@@ -316,7 +316,8 @@ def report(log, now):
 def write_public(log, now):
     """odds-data/record.json for the public Tracker record page (record.html). UNENCRYPTED on purpose, so only
     bets that have already started go in: it proves the record without giving away a live tip."""
-    done = sorted((b for b in log["bets"] if _parse(b["start"]) <= now), key=lambda b: b["start"])
+    alld = sorted((b for b in log["bets"] if _parse(b["start"]) <= now), key=lambda b: b["start"])
+    done = [b for b in alld if b.get("tier") != "held"]   # held = Gemini PASS, never posted: not in the record
     groups, srcs = {}, {}
     for b in done:
         groups.setdefault(bucket(b), []).append(b)
@@ -375,7 +376,7 @@ def write_public(log, now):
                        "all": summarise(done)},
            "groups": [{"name": k.replace("|", " "), **summarise(v)} for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))],
            "sources": [{"name": k, **summarise(v)} for k, v in srcs.items()],
-           "devil": devil_split(done), "gemini": gemini_split(done),   # how picks went by how strong the devil's advocate's case against was
+           "devil": devil_split(done), "gemini": gemini_split(alld),   # Gemini's split keeps the held PASSes so they're graded   # how picks went by how strong the devil's advocate's case against was
            "units": days,
            "clv_days": clv_days,
            "members": members,     # Daily card
@@ -407,10 +408,10 @@ def main():
             bets.append({**a, "t": now.isoformat(), "close": None, "clv": None, "result": None})
             byid[a["id"]] = bets[-1]
             have.add(a["id"])
-        elif a.get("tier") == "founder" and a["id"] in byid:
+        elif a["id"] in byid and a.get("tier") != "held" and (a.get("tier") == "founder" or byid[a["id"]].get("tier") == "held"):
             # re-alerted (e.g. a better price) and this time it went to founders too: it counts as a founder pick,
-            # same as the Discord founder tracker
-            byid[a["id"]]["tier"] = "founder"
+            # same as the Discord founder tracker. Held (Gemini PASS) then re-alerted with a BACK: it's posted now
+            byid[a["id"]]["tier"] = a.get("tier") or "core"
     if os.path.exists(NEW):
         os.remove(NEW)
 

@@ -96,12 +96,16 @@ def collect(log, now):
     tops = summ.get("race_tops") or {}
     if ((state.get("race_am") or {}).get("date") == today and log.get("tops_day") != today
             and tops.get("date") == today):
+        am = state.get("race_am") or {}
         for x in tops.get("items") or []:
             if not (x.get("mid") and x.get("sid")):
                 continue
+            gem = (am.get("gems") or {}).get(x["name"])
             add({"id": f"top|{_mid(x['mid'])}|{x['sid']}", "type": "top", "kind": x["kind"], "date": today,
                  "mid": _mid(x["mid"]), "sid": x["sid"], "venue": x.get("venue"), "num": x.get("num"),
-                 "no": x.get("no"), "name": x["name"], "rated": x["rated"], "t": now.isoformat()})
+                 "no": x.get("no"), "name": x["name"], "rated": x["rated"], "t": now.isoformat(),
+                 **({"gem": gem} if gem else {}),
+                 **({"held": True} if x["name"] in (am.get("held") or []) else {})})   # Gemini PASS: not posted
         log["tops_day"] = today
 
     # racing value picks (live Betfair back price over the rated price)
@@ -109,18 +113,22 @@ def collect(log, now):
     for o in summ.get("racing_value") or []:
         if not (o.get("mid") and o.get("sid")):
             continue
-        gem = (state.get(f"race|{o.get('game')}|{o.get('pick')}") or {}).get("gem")   # Gemini's BACK/PASS on the alert
+        st = state.get(f"race|{o.get('game')}|{o.get('pick')}") or {}
+        gem = st.get("gem")   # Gemini's BACK/PASS on the alert
         old = byid.get(f"value|{_mid(o['mid'])}|{o['sid']}")
         if old is not None:
             if gem and not old.get("gem"):
                 old["gem"] = gem
+            if old.get("held") and st and not st.get("held"):   # held, then re-alerted with a BACK: posted now
+                old.pop("held")
             continue
         d = datetime.fromisoformat(str(o["start"]).replace("Z", "+00:00")).astimezone(SYD).date().isoformat()
         add({"id": f"value|{_mid(o['mid'])}|{o['sid']}", "type": "value",
              "kind": "Horse" if o.get("sport") == "Racing" else "Greyhound", "date": d, "start": o["start"],
              "mid": _mid(o["mid"]), "sid": o["sid"], "venue": o.get("game"), "num": None, "no": None,
              "name": o["pick"].split(". ", 1)[-1], "rated": o.get("fair"), "price": o.get("price"),
-             "edge": o.get("edge_pct"), "t": now.isoformat(), **({"gem": gem} if gem else {})})
+             "edge": o.get("edge_pct"), "t": now.isoformat(), **({"gem": gem} if gem else {}),
+             **({"held": True} if st.get("held") else {})})
     return added
 
 
@@ -233,8 +241,9 @@ def _when(p):
 
 def write_public(log, now):
     today = now.astimezone(SYD).date().isoformat()
-    done = sorted((p for p in log["picks"] if p["date"] < today or p.get("result")),
+    alld = sorted((p for p in log["picks"] if p["date"] < today or p.get("result")),
                   key=lambda p: (_when(p), str(p.get("venue")), p.get("num") or 0))
+    done = [p for p in alld if not p.get("held")]   # held = Gemini PASS, never posted: not in the record
     def since(days):
         cut = (now.astimezone(SYD).date() - timedelta(days=days)).isoformat()
         return [p for p in done if p["date"] > cut]
@@ -259,7 +268,7 @@ def write_public(log, now):
            "groups": [{"name": k, **summarise(v)} for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))]
                      # Gemini's racing calls: if its PASSes lose and BACKs win, its form read is worth following
                      + [{"name": n, **summarise(v)} for k, n in (("back", "Gemini said BACK"), ("pass", "Gemini said PASS"))
-                        for v in [[p for p in done if p.get("gem") == k]] if v],
+                        for v in [[p for p in alld if p.get("gem") == k]] if v],
            "units": pts,
            "recent": [{k: p.get(k) for k in keep} for p in reversed(done[-80:])]}
     with open(PUB, "w") as f:

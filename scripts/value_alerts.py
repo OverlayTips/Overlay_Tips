@@ -576,28 +576,43 @@ def race_morning(now, state):
     if tops.get("date") != day or not tops.get("items") or (state.get("race_am") or {}).get("date") == day:
         return
     form = race_form(tops["items"], syd)
-    lines = []
+    lines, dlines, held = [], [], []   # lines: Jayden's push (everything); dlines: Discord + members' app
     for kind, emo in (("Horse", "🏇"), ("Greyhound", "🐕")):
         xs = [x for x in tops["items"] if x["kind"] == kind]
         if not xs:
             continue
-        lines += ["", f"{emo} {'Horses' if kind == 'Horse' else 'Greyhounds'}"]
+        hdr, keep = ["", f"{emo} {'Horses' if kind == 'Horse' else 'Greyhounds'}"], []
+        lines += hdr
         for x in xs:
-            lines.append(f"{x['venue']} R{x['num']}: {(str(x['no']) + '. ') if x.get('no') else ''}{x['name']} rated ${x['rated']:.2f} "
-                         f"(next best {x['next']} ${x['next_rated']:.2f})")
+            row = [f"{x['venue']} R{x['num']}: {(str(x['no']) + '. ') if x.get('no') else ''}{x['name']} rated ${x['rated']:.2f} "
+                   f"(next best {x['next']} ${x['next_rated']:.2f})"]
             fm = form.get(x["name"].lower())
             if fm:
-                lines.append(f"   ↳ {fm['note']}")
+                row.append(f"   ↳ {fm['note']}")
                 if fm["verdict"]:
-                    lines.append(f"   ↳ {RACE_VERDICT[fm['verdict']]}" + (f" · {fm['why']}" if fm["why"] else ""))
-    lines += ["", "Rated prices from Betfair's data scientists' models. Only back them if your bookie pays more than the rated price."]
+                    row.append(f"   ↳ {RACE_VERDICT[fm['verdict']]}" + (f" · {fm['why']}" if fm["why"] else ""))
+            lines += row
+            if fm and fm["verdict"] == "pass":   # Gemini doesn't like it: not posted to Discord / the app
+                held.append(x["name"])
+            else:
+                keep += row
+        if keep:
+            dlines += hdr + keep
+    foot = ["", "Rated prices from Betfair's data scientists' models. Only back them if your bookie pays more than the rated price."]
     if form:
-        lines.append("Form notes and BACK/PASS calls: Gemini's read of a Google search, so double-check the form guide.")
+        foot.append("Form notes and BACK/PASS calls: Gemini's read of a Google search, so double-check the form guide.")
     title = f"🏇 Model's top picks · {syd.strftime('%a %-d %b')}"
-    _push(TOPIC, title, lines[1:], click=SITE + "/odds.html", priority=3)
-    app_push("racing", title, [l for l in lines[1:] if l and not l.startswith("   ↳")][:6], SITE + "/odds.html", "founder",
-             full=[l for l in lines[1:] if l])   # free for every member
-    state["race_am"] = {"at": now.isoformat(), "date": day}
+    _push(TOPIC, title, lines[1:] + foot + ([f"🙈 Held from Discord (Gemini PASS): {', '.join(held)}"] if held else []),
+          click=SITE + "/odds.html", priority=3)
+    if dlines:
+        dlines += foot
+        app_push("racing", title, [l for l in dlines[1:] if l and not l.startswith("   ↳")][:6], SITE + "/odds.html", "founder",
+                 full=[l for l in dlines[1:] if l])   # free for every member
+    state["race_am"] = {"at": now.isoformat(), "date": day, "held": held,
+                        "gems": {x["name"]: fm["verdict"] for x in tops["items"]
+                                 for fm in [form.get(x["name"].lower())] if fm and fm["verdict"]}}
+    if held:
+        print(f"racing morning: held from Discord (Gemini PASS): {', '.join(held)}")
     print(f"racing morning push: {len(tops['items'])} picks")
 
 
@@ -787,6 +802,16 @@ def main():
                     print(f"devil's advocate: {p['da']['level']} ({p['da']['score']}) vs {p['sel']}")
                 except Exception as e:
                     print(f"::warning::devil's advocate failed: {e}")
+            # Gemini says PASS (racing form read or the props' devil's advocate): not posted to Discord / the members'
+            # app / the VIP ntfy. Jayden still gets it on his own channel, and it's logged (tier "held") so Gemini's
+            # PASS calls keep getting graded, but held bets stay out of the public record
+            p["held"] = (p.get("gem") or {}).get("verdict") == "pass" \
+                or (((p.get("da") or {}).get("ai") or {}).get("verdict") == "pass")
+            if p["held"]:
+                print(f"held from Discord (Gemini PASS): {p['sel']}")
+                if TOPIC and _push(TOPIC, "🙈 Held (Gemini PASS) · " + title, lines, click=SITE + "/odds.html", actions=acts):
+                    sent.append(p)
+                continue
             if push(title, lines, click=SITE + "/odds.html", actions=acts):
                 sent.append(p)
             # app alerts: props by league to Daily card + VIP; game bets and racing value to VIP
@@ -813,12 +838,13 @@ def main():
                 sent += rest
         fd = founder_day(state, now)
         for p in sent:
-            if alert_tier(p) == "founder" and p["key"] not in fd["keys"]:
+            if not p.get("held") and alert_tier(p) == "founder" and p["key"] not in fd["keys"]:
                 fd["n"] += 1
                 fd["keys"].append(p["key"])
         for p in sent:
             state[p["key"]] = {"edge": p["edge"], "price": p["price"], "tag": p["tag"], "at": now.isoformat(),
-                               **({"gem": p["gem"]["verdict"]} if p.get("gem") else {})}   # racing: Gemini's call, graded by racing_log.py
+                               **({"gem": p["gem"]["verdict"]} if p.get("gem") else {}),   # racing: Gemini's call, graded by racing_log.py
+                               **({"held": True} if p.get("held") else {})}   # Gemini PASS: not posted to Discord
             if p.get("ck"):
                 state[p["ck"]] = state[p["key"]]
         # hand every sent bet to the bet log (bet_log.py scores it on closing price + result)
@@ -826,7 +852,7 @@ def main():
                  "edge": p["edge"], "stake": pstake(p), "sel": p["sel"], "game": p.get("game", ""),
                  "lg": p.get("lg", ""), "start": p.get("start", ""),
                  # who got it in the app: props go to Daily card + VIP, game bets and racing to VIP only
-                 "tier": alert_tier(p),
+                 "tier": "held" if p.get("held") else alert_tier(p),   # held = Gemini PASS, never posted
                  # devil's advocate's case against (flag only), so the bet log can show if it's worth listening to
                  **({"da": p["da"]["score"]} if p.get("da") else {}),
                  **({"dai": p["da"]["ai"]["level"]} if (p.get("da") or {}).get("ai") else {}),
