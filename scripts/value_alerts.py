@@ -20,6 +20,11 @@ SYD = ZoneInfo("Australia/Sydney")
 SITE = "https://overlay.tips"
 FOOT = "Overlay Tips | 18+ Gamble responsibly"
 MIN_VALUE = 4.0      # % edge needed to alert
+# Sports bets only alert when the price beats a SHARP line (Pinnacle, else FanDuel, margin off) by MIN_VALUE+.
+# Hot stats picks are rated on the sharp edge, not our form model's (the model can only make a pick smaller).
+# Racing is exempt: it's rated against Betfair's Hub model, there's no Pinnacle/FanDuel line. SHARP_ONLY=0 turns it off.
+SHARP_ONLY = os.environ.get("SHARP_ONLY", "1") != "0"
+SHARP_NAME = {"pin": "Pinnacle", "fd": "FanDuel"}
 REALERT_PRICE = 0.05   # same pick alerts again only when the price is up this much (or the edge is up 3+ points)
 MAX_PRICE = float(os.environ.get("MAX_PRICE", "2.0"))   # sports bets over this price never alert (racing exempt)
 DISCORD = SITE + "/discord.html"
@@ -325,16 +330,26 @@ def collect(now):
         if (v.get("value") or 0) < MIN_VALUE or started(v.get("start", ""), now) or not backed(v.get("l10")) \
                 or (v.get("price") or 0) > MAX_PRICE:
             continue
+        edge = v["value"]
+        if SHARP_ONLY:
+            if v.get("msrc") not in SHARP_SRC or not v.get("mkt"):
+                print(f"skipped (no Pinnacle/FanDuel line): {v['player']} {v['line']} {v['stat']}")
+                continue
+            sharp = round((v["price"] * v["mkt"] - 1) * 100, 1)   # edge v the sharp no-vig chance
+            if sharp < MIN_VALUE:
+                print(f"skipped (only {sharp:+.1f}% v {SHARP_NAME[v['msrc']]}): {v['player']} {v['line']} {v['stat']}")
+                continue
+            edge = min(edge, sharp)
         side = "Under" if str(v.get("line", "")).lower().startswith("u") else "Over"
         add = SITE + "/tracker.html?" + urllib.parse.urlencode({
             "add": 1, "lg": v.get("lg") or "NBA", "player": v["player"], "stat": v["stat"], "side": side,
             "line": v.get("point", ""), "odds": v["price"], "book": v["book"]})
         out.append({"tag": tag(v), "key": f"hot|{v['player']}|{v['stat']}|{v.get('point')}|{side}",
-                    "edge": v["value"], "price": v["price"], "start": v.get("start", ""),
+                    "edge": edge, "price": v["price"], "start": v.get("start", ""),
                     "text": f"{with_team(v['player'], teams)}{tag(v)} {v['line']} {v['stat']} @ {v['price']:.2f} {v['book']}",
                     "sel": f"{with_team(v['player'], teams)}{tag(v)} {v['line']} {v['stat']}", "book": v["book"],
                     "game": v.get("game", ""), "lg": v.get("lg", ""), "emoji": emoji(v.get("sk"), v.get("lg")),
-                    "sub": f"fair {100*v.get('prob',0):.0f}%",
+                    "sub": (f"fair {1 / v['mkt']:.2f} ({SHARP_NAME[v['msrc']]})" if SHARP_ONLY else f"fair {100*v.get('prob',0):.0f}%"),
                     "why": analysis(v, side),
                     "add": add, "src_item": v,   # devil's advocate reads the model's numbers off this
                     "log": {"ev": v.get("ev"), "mk": v.get("mk"), "desc": v.get("desc") or v["player"], "side": side,
@@ -355,6 +370,9 @@ def collect(now):
             summ = {}
         for o in summ.get("overlays") or []:
             if o["edge_pct"] < MIN_VALUE or started(o.get("start", ""), now) or o["price"] > MAX_PRICE:
+                continue
+            if SHARP_ONLY and o.get("fair_src") not in SHARP_SRC:
+                print(f"skipped (no Pinnacle/FanDuel line): {o['pick']}")
                 continue
             if o.get("model") and not o["model"].get("agree"):
                 print(f"skipped (Betfair's model disagrees): {o['pick']}")
