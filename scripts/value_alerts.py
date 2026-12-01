@@ -208,6 +208,9 @@ def load(path, default):
 def tag(x):
     """Availability marker added by fetch_odds (NBA): starting / questionable / game-time / bench."""
     f = x.get("inj") or ""
+    bk = x.get("back")
+    if bk:   # a big-minutes teammate returning: his recent form came without him
+        return f" ⚠️{f + ' ' if f in ('Q', 'GTD') else ''}{bk['n'].split()[-1]} back"
     if f in ("Q", "GTD"):
         return f" ⚠️{f}"
     if f == "Bench":

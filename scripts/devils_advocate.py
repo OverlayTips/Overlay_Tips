@@ -120,6 +120,9 @@ def _prop(v, side, pts):
     season = v.get("season") or [0, 0]
     if season[1] and season[1] < 8:
         pts.append((1, f"Only {season[1]} games of data this season, small sample"))
+    bk = v.get("back")
+    if bk:
+        pts.append((2, f"{bk['n']} could be back tonight, and he missed {bk['missed']} of the {bk['of']} games this form comes from"))
     wo = v.get("wo")
     if wo and wo.get("g", 99) < 5:
         pts.append((1, f"The with/without bump is built on just {wo['g']} games without {wo['n'].split()[-1]}"))

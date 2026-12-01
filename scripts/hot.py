@@ -233,6 +233,43 @@ def _absentees(players, out):
     return best
 
 
+BACK_MIN_MINS, BACK_MIN_GAMES = 24, 1   # a returning teammate counts if he averaged 24+ min in his games this season
+BACK_SINCE = 3                          # ...and the player has played 3+ games since his last one
+
+
+def _returners(players, back):
+    """{team: [(name, avg mins, set of dates he played, last date)]} for big-minutes players on tonight's report who
+    aren't ruled out (Probable / Questionable / Day-To-Day). Whether they've actually been missing is checked per
+    player against his own recent games."""
+    try:
+        from player_stats import norm
+    except Exception:
+        return {}
+    out = {}
+    for n in back or ():
+        p = players.get(norm(n))
+        gs = [g for g in (p or {}).get("g", []) if g[3] > 0]
+        if not p or len(gs) < BACK_MIN_GAMES:
+            continue
+        mins = sum(g[3] for g in gs) / len(gs)
+        if mins < BACK_MIN_MINS or not p.get("team"):
+            continue
+        out.setdefault(p["team"], []).append((p.get("n") or n, mins, {g[0] for g in gs}, max(g[0] for g in gs)))
+    return out
+
+
+def _back(rets, me, form):
+    """The biggest-minutes teammate returning tonight who missed most of the games his form is built on, or None."""
+    best = None
+    for n, mins, dates, last in rets or ():
+        if n == me or len(form) < BACK_SINCE or last >= form[BACK_SINCE - 1][0]:
+            continue   # it's him, or the teammate has played recently: the form already includes him
+        missed = sum(1 for g in form if g[0] not in dates)
+        if missed * 2 >= len(form) and (best is None or mins > best["mins"]):
+            best = {"n": n, "missed": missed, "of": len(form), "mins": round(mins, 1)}
+    return best
+
+
 NO_DATA = {"basketball_nbl": {"player_blocks", "player_steals"}}   # API-Basketball has no blocks/steals
 LEAGUE = {"basketball_nba": "NBA", "basketball_nbl": "NBL", "americanfootball_nfl": "NFL"}
 
@@ -254,7 +291,7 @@ def _spreads(games, teams):
     return out
 
 
-def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None, games=(), avail=None):
+def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None, games=(), avail=None, back=()):
     players, by, teams = stats.get("players", {}), stats.get("by", {}), stats.get("teams", {})
     cands, vcands, legs, ccands = [], [], [], []
     nfl = sport == "americanfootball_nfl"
@@ -262,6 +299,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
     dcache = {}
     glines = {ev["id"]: _nfl_lines(ev) for ev in games or ()} if nfl else {}
     absent = _absentees(players, out)
+    rets = _returners(players, back) if sport == "basketball_nba" else {}
     # role + matchup context (NBA only; see matchups.py)
     mx = None
     if sport == "basketball_nba" and ctx:
@@ -439,6 +477,11 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                 p_form = (wo["hit"][0] + WO_PRIOR * p_form) / (wo["hit"][1] + WO_PRIOR)
             p_hit = (h10 + hs + 1) / (len(l10) + len(gs) + 2)   # shown on the card as "Form"
             w = FORM_W[src]
+            # a big-minutes teammate back tonight after missing most of these games: the form was built without
+            # him (more shots and touches to go round), so it counts half as much against the market
+            bk = _back(rets.get(p.get("team")), p.get("n") or desc, l10)
+            if bk:
+                w /= 2
             prob = w * p_form + (1 - w) * p_mkt
             item = {
                 "player": p.get("n") or desc, "team": p.get("team"), "opp": opp, "lg": LEAGUE.get(sport, ""),
@@ -466,6 +509,8 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                 item["h2h"] = [[g[0], g[1], g[2], f(g)] for g in meet[:3]]
             if wo:
                 item["wo"] = wo
+            if bk:
+                item["back"] = bk
             if proj:
                 item["proj"] = proj
                 item["mean"] = round(mean, 1) if mins10 > 0 else None

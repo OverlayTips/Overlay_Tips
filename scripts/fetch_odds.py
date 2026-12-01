@@ -391,7 +391,7 @@ def main():
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import player_stats
         nba, note = player_stats.update(stats.get("nba"), list(props.values()), NOW, TS,
-                                        extra=avail.out_names if avail else ())
+                                        extra=(avail.out_names + avail.back_names) if avail else ())
         stats = {**stats, "nba": nba}
         print("player stats:", note)
     except Exception as e:
@@ -451,7 +451,8 @@ def main():
         import hot
         hj = hot.build(list(props.values()), stats.get("nba") or {}, NOW, TS,
                        out=set(avail.out_names) if avail else set(),
-                       ctx=stats.get("ctx"), games=events, avail=avail)
+                       ctx=stats.get("ctx"), games=events, avail=avail,
+                       back=set(avail.back_names) if avail else set())
         legs = hj.pop("_legs", [])
         if (stats.get("nbl") or {}).get("players"):
             hn = hot.build(list(props.values()), stats["nbl"], NOW, TS, sport="basketball_nbl")

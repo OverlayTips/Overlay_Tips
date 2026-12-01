@@ -55,6 +55,9 @@ class Availability:
                     self.starters |= {key(s.get("n")) for s in t.get("starters") or []}
         self.ok = bool(self.inj or self.confirmed)
         self.out_names = sorted(n for k, n in names.items() if n and self.inj.get(k) in DROP)   # missing tonight
+        # on the report but not ruled out (Probable / Questionable / Day-To-Day / Available): could be back from a
+        # long layoff tonight, which hot.py checks against his teammates' recent games
+        self.back_names = sorted(n for k, n in names.items() if n and self.inj.get(k) and self.inj.get(k) not in DROP)
 
     def check(self, name, team=None):
         k = key(name)

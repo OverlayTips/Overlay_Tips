@@ -223,6 +223,11 @@ def writeup(it):
         add(f"With {wo['n']} out, he's averaging {_num(wo['avg'])} without him compared with {_num(wo['with'])} "
                    f"when they play together ({wo['hit'][0]} of {wo['hit'][1]} games landing).")
         score += sgn if wo["avg"] > wo["with"] else -sgn if wo["avg"] < wo["with"] else 0
+    bk = it.get("back")
+    if bk:
+        add(f"{bk['n']} is on the report and could be back tonight. He missed {bk['missed']} of the {bk['of']} games "
+            f"these numbers come from, so that form was built without him. Fewer shots and touches to go round if he plays.")
+        score -= sgn
     proj = it.get("proj")
     if proj:
         why = " ".join(proj.get("why") or [])
