@@ -188,6 +188,22 @@ def _gem():
     return importlib.import_module("gemini")
 
 
+def _facts(p, src):
+    """Plain-English numbers for Gemini, worked out here so it quotes them rather than doing its own maths."""
+    side = (p.get("log") or {}).get("side") or "Over"
+    out = []
+    for key, what in (("l10", "last 15 games"), ("l5", "last 5 games"), ("vs", "games vs this opponent")):
+        v = src.get(key)
+        if isinstance(v, (list, tuple)) and len(v) == 2 and v[1]:
+            out.append(f"The {side} landed {v[0]} of {v[1]} times ({what}, {round(100 * v[0] / v[1])}%).")
+    fair, price = src.get("fair"), p.get("price")
+    if isinstance(fair, (int, float)) and fair > 1:
+        out.append(f"Fair price ${fair:.2f} = a {round(100 / fair)}% chance the {side} lands.")
+    if isinstance(price, (int, float)) and price > 1:
+        out.append(f"The ${price:.2f} needs a {round(100 / price)}% chance to break even.")
+    return out
+
+
 def gemini(p, d):
     """Gemini's case against this alert: {"level", "points", "model"}, or None (no key, or the call failed).
     Fed only the alert's own numbers plus the rule-based points, and told to add what those missed."""
@@ -197,7 +213,8 @@ def gemini(p, d):
     src = {k: v for k, v in (p.get("src_item") or {}).items() if k not in _DROP}
     prices = (p.get("src_item") or {}).get("prices") or {}
     bet = {"bet": p.get("sel"), "side": (p.get("log") or {}).get("side"), "price": p.get("price"), "book": p.get("book"),
-           "our_edge_pct": p.get("edge"), "other_bookie_prices": dict(list(prices.items())[:8]), "data": src}
+           "our_edge_pct": p.get("edge"), "other_bookie_prices": dict(list(prices.items())[:8]), "data": src,
+           "facts": _facts(p, src)}
     prompt = (
         "You're the devil's advocate for a sports betting tips service. Our model flagged the bet below as value. "
         "Argue AGAINST it as hard as the numbers honestly allow.\n"
@@ -205,6 +222,9 @@ def gemini(p, d):
         "quotes or stats that aren't in it. "
         "'l10' is his hit rate over the last 15 games, 'l5' last 5, 'vs' vs tonight's opponent, 'games' the game log "
         "(newest first: date, opp, home/away, stat, minutes), 'mkt' the market's chance, 'prob' ours.\n"
+        "'facts' spells out the key numbers in plain words. Any percentage, hit rate or chance you quote must come "
+        "straight from 'facts' or 'data', for the side we're betting. Never work out your own probability or turn "
+        "a hit rate into a different one.\n"
         "Our rule-based checks already raised these, so don't repeat them, find what they missed:\n"
         + "\n".join(f"- {t}" for t in d.get("points") or ["(nothing)"])
         + (f"\n\nLate news check (Google search): {d['news']['status']}: " + " ".join(d["news"]["points"])
