@@ -49,6 +49,11 @@ COMBO = {"player_points_rebounds", "player_points_assists"}
 NFL_MIN = float(os.environ.get("NFL_MIN", "6.0"))
 NFL_BLOCK = {"player_pass_tds", "player_rush_yds", "player_reception_yds"}   # blocked as ladders (N+)
 NFL_BLOCK_ALL = {"player_pass_tds"}                                          # blocked on every line
+# Overs priced only by our form model (no Pinnacle/FanDuel line) overrated by ~5-6 pts in the 18-30 Nov verdict
+# review (158 spots, 51% hit vs 57% rated). They now need this much edge against the market's no-vig price too.
+# In that review: market edge 5%+ went 25-11 (+18% ROI), under 5% about -8%.
+MODEL_OVER_MKT = float(os.environ.get("MODEL_OVER_MKT", "5.0"))
+SHARP_SRC = {"pin", "fd"}
 
 
 def refine(p, form=None, ladder=False):
@@ -72,6 +77,11 @@ def refine(p, form=None, ladder=False):
             return "NFL prop without a Pinnacle price"
         if p["edge"] < NFL_MIN:
             return f"NFL prop under {NFL_MIN:g}% edge"
+    v = p.get("src_item") or {}
+    if lg.get("side") == "Over" and v.get("msrc") not in SHARP_SRC and v.get("mkt") and p.get("price"):
+        mkt_edge = (p["price"] * v["mkt"] - 1) * 100
+        if mkt_edge < MODEL_OVER_MKT:
+            return f"model-priced Over only {mkt_edge:+.1f}% vs market (needs {MODEL_OVER_MKT:g}%)"
     if mk in COMBO and p["edge"] < COMBO_MIN:
         return f"combo prop under {COMBO_MIN:g}% edge"
     if lg.get("side") == "Over" and not ladder and p["edge"] < OVER_MIN:
