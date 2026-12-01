@@ -517,7 +517,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
             except Exception:
                 pass
         ccands += _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich,
-                        (lambda p, d, ev=ev: project(p, d, ev)) if mx else None, role_up if mx else None)
+                        (lambda p, d, ev=ev: project(p, d, ev)) if mx else None, role_up if mx else None, pinsrc=pinsrc)
     cands.sort(key=lambda x: (x["l10"][0] / x["l10"][1], x["l5"][0] / x["l5"][1], x["price"]), reverse=True)
     out, per = [], {}
     for c in cands:
@@ -551,7 +551,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
 COLD_MAX_PRICE = 3.0
 
 
-def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich=None, project=None, role_up=None):
+def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich=None, project=None, role_up=None, pinsrc=None):
     """Cold streaks: main-line unders the player has stayed under in 80%+ of his last 15.
     Needs a two-sided market (Pinnacle, or 3+ Aussie bookies pricing Over and Under) for a fair price.
     NBA: skipped when his role looks bigger tonight (starting, minutes up, or a minutes spike last game with the
@@ -579,7 +579,7 @@ def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich
         ov, un = allp.get(k3, {}), allu.get(k3, {})
         both = [(1 / un[bk]) / (1 / ov[bk] + 1 / un[bk]) for bk in un if bk in ov]
         if k3 in pin:
-            p_mkt, src = 1 - pin[k3], pinsrc[k3]
+            p_mkt, src = 1 - pin[k3], (pinsrc or {}).get(k3, "pin")
         elif len(both) >= 3:
             p_mkt, src = _median(sorted(both)), "two"
         else:
