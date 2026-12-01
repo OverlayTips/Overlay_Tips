@@ -473,6 +473,7 @@ def send_arbs(state, now):
 
 
 RACE_AM_HOUR = int(os.environ.get("RACE_AM_HOUR", "9"))   # Sydney time
+RACE_FORM_TRIES = int(os.environ.get("RACE_FORM_TRIES", "4"))   # runs to wait for Gemini's BACK/PASS before posting without
 BOTD_HOUR = int(os.environ.get("BOTD_HOUR", "8"))         # Melbourne time: pick the bet of the day from 8am
 MEL = ZoneInfo("Australia/Melbourne")
 
@@ -563,7 +564,7 @@ def race_form(items, syd):
         runs = [{"runner": x["name"], "kind": x["kind"], "track": x["venue"], "race": x.get("num"), "box_or_no": x.get("no"),
                  "model_rated_price": x.get("rated"), "next_best": f"{x.get('next')} (${x.get('next_rated', 0):.2f})"}
                 for x in items]
-        out = gemini.ask(
+        ask = lambda: gemini.ask(
             f"Today is {syd.strftime('%A %-d %B %Y')} in Australia. These are a ratings model's top picks in today's races, "
             "each with the model's rated price. For each runner, search the latest form guides and race news and:\n"
             "1) write ONE short line (max 20 words) on its recent form: last few starts, track/distance record, anything "
@@ -575,7 +576,8 @@ def race_form(items, syd):
             "language, no emojis.\n"
             "Reply as JSON only: {\"notes\": [{\"runner\": name exactly as given, \"note\": the form line, "
             "\"verdict\": \"back\"|\"pass\", \"why\": the short reason}]}\n\n"
-            + json.dumps(runs), json_out=True, search=True, max_tokens=2000, label="racing form")
+            + json.dumps(runs), json_out=True, search=True, max_tokens=2000, timeout=120, label="racing form")
+        out = ask() or ask()   # a search over 8+ runners can run long: one retry before giving up
         res = {}
         for n in (out or {}).get("notes") or []:
             note = str(n.get("note", "")).strip()
@@ -607,6 +609,14 @@ def race_morning(now, state):
     if tops.get("date") != day or not tops.get("items") or (state.get("race_am") or {}).get("date") == day:
         return
     form = race_form(tops["items"], syd)
+    if not form:   # Gemini failed (timeout etc.): hold the post and try again next run, up to RACE_FORM_TRIES runs
+        import gemini
+        tries = state.get("race_am_try") or {}
+        n = tries.get("n", 0) + 1 if tries.get("date") == day else 1
+        state["race_am_try"] = {"date": day, "n": n}
+        if gemini.enabled() and n < RACE_FORM_TRIES and syd.hour < RACE_AM_HOUR + 3:
+            print(f"racing morning: no Gemini verdicts ({gemini.last_error or 'no reply'}), holding the post (try {n})")
+            return
     lines, dlines, held = [], [], []   # lines: Jayden's push (everything); dlines: Discord + members' app
     for kind, emo in (("Horse", "🏇"), ("Greyhound", "🐕")):
         xs = [x for x in tops["items"] if x["kind"] == kind]
