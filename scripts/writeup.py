@@ -254,7 +254,7 @@ def writeup(it):
     if pr:
         s = f"The ${pr:.2f} at {it.get('book')}"
         if isinstance(it.get("fair"), (int, float)) and it["fair"] > 1:
-            src = "Pinnacle's line" if it.get("fair_src") == "pin" else "the bookies' consensus"
+            src = {"pin": "Pinnacle's line", "fd": "FanDuel's line"}.get(it.get("fair_src"), "the bookies' consensus")
             s += f" is {it.get('edge') or round((pr / it['fair'] - 1) * 100, 1)}% above the fair price of ${it['fair']:.2f} ({src} with the margin taken off)"
             score += 1
         elif prices:
@@ -390,7 +390,7 @@ def all_cases(prop_events, stats_by_sport, ctx=None, games=()):
 
 def market_writeup(o):
     """Short case for a game-market overlay (head-to-head, line, total) in any sport: price v fair, books."""
-    src = "Pinnacle's line" if o.get("fair_src") == "pin" else "the bookies' consensus"
+    src = {"pin": "Pinnacle's line", "fd": "FanDuel's line"}.get(o.get("fair_src"), "the bookies' consensus")
     s = (f"{o['pick']} ({o.get('market')}) is ${o['price']:.2f} at {o['book']}, {o['edge_pct']}% above the fair price of "
          f"${o['fair']:.2f}, which comes from {src} with the margin taken off.")
     if o.get("books"):

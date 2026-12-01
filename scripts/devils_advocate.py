@@ -47,8 +47,9 @@ def _prop(v, side, pts):
     # 1. the market vs us: most of our edge is form the bookies can see too
     prob, mkt = v.get("prob"), v.get("mkt")
     if prob and mkt and prob - mkt >= 0.08:
-        sharp = v.get("msrc") == "pin"
-        pts.append((2 if sharp else 1, f"{'Pinnacle' if sharp else 'The market'} has this at {100 * mkt:.0f}%, we've got "
+        sharp = v.get("msrc") in ("pin", "fd")
+        who = {"pin": "Pinnacle", "fd": "FanDuel"}.get(v.get("msrc"), "The market")
+        pts.append((2 if sharp else 1, f"{who} has this at {100 * mkt:.0f}%, we've got "
                                        f"{100 * prob:.0f}%. That gap is mostly his form, and the bookies see the same box scores"))
     if v.get("msrc") == "one":
         pts.append((1, "No Unders priced on this one, so our 'fair' price is a guess off the Over ladder, not a real two-way market"))
@@ -133,7 +134,7 @@ def _prop(v, side, pts):
 def _game(o, pts):
     """Points against a game-market overlay (picks.json)."""
     src = str(o.get("fair_src") or "")
-    if src not in ("pin", "betfair"):
+    if src not in ("pin", "fd", "betfair"):
         pts.append((1, "Fair price is the Aussie bookies' consensus, not a sharp book. Consensus can be wrong together"))
     if (o.get("edge_pct") or 0) >= 10:
         pts.append((2, f"A {o['edge_pct']:.0f}% edge on a main market is huge. Usually that's a stale price or news we haven't seen"))

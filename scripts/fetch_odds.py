@@ -64,6 +64,11 @@ SHARP_PROP_SPORTS = [x.strip() for x in os.environ.get(
     "SHARP_PROP_SPORTS", "basketball_nba,basketball_nbl,americanfootball_nfl,soccer_epl").split(",") if x.strip()]
 
 
+# Backup sharp book for props: FanDuel (sharp on US props) fills the fair price where Pinnacle has no line.
+# Asked for in the same call as Pinnacle (up to 10 bookies = 1 region of credits). Set PROP_BACKUP_BOOK="" to turn off.
+PROP_BACKUP_BOOK = os.environ.get("PROP_BACKUP_BOOK", "fanduel").strip()
+
+
 def sharp_for(sk, lst):
     return any(sk == x or (x.endswith("*") and sk.startswith(x[:-1])) for x in lst)
 MIN_CREDITS = int(os.environ.get("MIN_CREDITS", "50"))
@@ -309,12 +314,16 @@ def main():
         data, n = fetch_props(api, sk, ev)
         prop_calls += n
         if data is not None and sharp_for(sk, SHARP_PROP_SPORTS) and not api.low():
-            sd = api.try_get(f"props {SHARP_BOOK} {ev['home_team']}", f"/sports/{sk}/events/{ev['id']}/odds",
-                             bookmakers=SHARP_BOOK, markets=PROP_MARKETS[sk], oddsFormat="decimal", dateFormat="iso")
+            books = ",".join(x for x in (SHARP_BOOK, PROP_BACKUP_BOOK) if x)
+            sd = api.try_get(f"props {books} {ev['home_team']}", f"/sports/{sk}/events/{ev['id']}/odds",
+                             bookmakers=books, markets=PROP_MARKETS[sk], oddsFormat="decimal", dateFormat="iso")
             prop_calls += 1
             sb = [b for b in (sd or {}).get("bookmakers", []) if b["key"] == SHARP_BOOK]
             if sb:
                 data["sharp"] = sb[0]
+            fd = [b for b in (sd or {}).get("bookmakers", []) if PROP_BACKUP_BOOK and b["key"] == PROP_BACKUP_BOOK]
+            if fd:
+                data["sharp2"] = fd[0]   # fair-price backup only, never shown as a bookie to bet
         if data is None:
             if ev["id"] in old_props:
                 props[ev["id"]] = old_props[ev["id"]]
@@ -596,7 +605,8 @@ def main():
     print(f"{len(events)} games across {len(wanted)} sports; props for {len(props)} games "
           f"({prop_calls} prop calls this run); credits remaining: {api.remaining}")
     print(f"sharp ({SHARP_BOOK}): {sum(1 for e in events if e.get('sharp'))} games, "
-          f"{sum(1 for e in props.values() if e.get('sharp'))} prop games")
+          f"{sum(1 for e in props.values() if e.get('sharp'))} prop games"
+          + (f", {PROP_BACKUP_BOOK} backup: {sum(1 for e in props.values() if e.get('sharp2'))} prop games" if PROP_BACKUP_BOOK else ""))
     for e in api.errors:
         print("WARN", e)
 

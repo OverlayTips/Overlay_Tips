@@ -122,9 +122,10 @@ def fair_now(ev, b):
         return None
 
     prob, src = None, None
-    if ev.get("sharp"):
-        prob = two_sided(ev["sharp"])
-        src = "pin" if prob else None
+    for skey, tag in (("sharp", "pin"), ("sharp2", "fd")):   # Pinnacle, then FanDuel (props backup)
+        if prob is None and ev.get(skey):
+            prob = two_sided(ev[skey])
+            src = tag if prob else None
     if prob is None:
         ps = [p for p in (two_sided(bk) for bk in ev.get("bookmakers", []) if bk["key"] != "betfair_ex_au") if p]
         if len(ps) >= 3:
@@ -301,7 +302,7 @@ def report(log, now):
         lines.append(line(k.replace("|", " "), summarise(bs)) + ("  🔇 muted" if k in log.get("muted", []) else ""))
     srcs = {}
     for b in bets:
-        srcs.setdefault({"pin": "Pinnacle fair", "mkt": "Bookie consensus"}.get(b.get("src"), b.get("src") or "?"), []).append(b)
+        srcs.setdefault({"pin": "Pinnacle fair", "fd": "FanDuel fair", "mkt": "Bookie consensus"}.get(b.get("src"), b.get("src") or "?"), []).append(b)
     lines += ["", "By fair-price source:"] + [line(k, summarise(v)) for k, v in srcs.items()]
     dev = devil_split(bets)
     if dev:   # devil's advocate: do picks it argued hard against actually do worse?
@@ -321,7 +322,7 @@ def write_public(log, now):
     groups, srcs = {}, {}
     for b in done:
         groups.setdefault(bucket(b), []).append(b)
-        srcs.setdefault("Pinnacle" if b.get("src") in ("pin", "hot-pin") else "Bookie consensus", []).append(b)
+        srcs.setdefault("Pinnacle" if b.get("src") in ("pin", "hot-pin") else "FanDuel" if b.get("src") in ("fd", "hot-fd") else "Bookie consensus", []).append(b)
     # running profit in units at the suggested stakes, one point per graded bet: [start, units, sel, result]
     units, days = 0.0, []
     for b in done:

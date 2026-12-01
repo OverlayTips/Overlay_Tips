@@ -124,9 +124,9 @@ def _game(ev):
     return f"{ev['home_team']} v {ev['away_team']}"
 
 
-def sharp_fair(ev, mk, desc, sides, main):
-    """No-vig probabilities from the sharp book (Pinnacle) at the same line as the main line, or {}."""
-    sb = ev.get("sharp")
+def sharp_fair(ev, mk, desc, sides, main, key="sharp"):
+    """No-vig probabilities from the sharp book (Pinnacle; key="sharp2" = FanDuel props backup) at the main line, or {}."""
+    sb = ev.get(key)
     if not sb:
         return {}
     m = next((x for x in sb.get("markets", []) if x["key"] == mk), None)
@@ -200,6 +200,9 @@ def compute(events, props, hist, now):
             books = set.intersection(*(set(b) for b in sides.values()))
             fair = sharp_fair(ev, mk, desc, sides, main)
             src = "pin" if fair else "mkt"
+            if not fair:
+                fair = sharp_fair(ev, mk, desc, sides, main, key="sharp2")
+                src = "fd" if fair else "mkt"
             if not fair and len(books) >= MIN_BOOKS:
                 per = {s: [] for s in sides}
                 for b in books:
@@ -223,7 +226,7 @@ def compute(events, props, hist, now):
                     continue
                 price, book = best[s]
                 edge = price * fp - 1
-                if (EDGE_MIN if src == "pin" else EDGE_MIN_MKT) <= edge <= EDGE_MAX:
+                if (EDGE_MIN if src in ("pin", "fd") else EDGE_MIN_MKT) <= edge <= EDGE_MAX:
                     overlays.append({"sport": ev.get("sport_title"), "sport_key": ev.get("sport_key"), "game": _game(ev), "start": ev["commence_time"],
                                      "market": _mlabel(mk), "pick": sel(s), "price": price,
                                      "book": SHORT.get(book, book), "fair": round(1 / fp, 2),

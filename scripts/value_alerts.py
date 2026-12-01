@@ -68,8 +68,8 @@ def refine(p, form=None, ladder=False):
     if str(lg.get("sport_key") or "") == "americanfootball_nfl":
         if mk in NFL_BLOCK_ALL or (ladder and mk in NFL_BLOCK):
             return f"NFL {mk.replace('player_', '')}{' ladder' if ladder else ''} (losing market)"
-        if str(lg.get("src") or "") not in ("pin", "hot-pin"):
-            return "NFL prop without a Pinnacle price"
+        if str(lg.get("src") or "") not in ("pin", "hot-pin", "fd", "hot-fd"):
+            return "NFL prop without a Pinnacle or FanDuel price"
         if p["edge"] < NFL_MIN:
             return f"NFL prop under {NFL_MIN:g}% edge"
     if mk in COMBO and p["edge"] < COMBO_MIN:

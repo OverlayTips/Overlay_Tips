@@ -125,7 +125,7 @@ LIMIT, PER_PLAYER = 30, 2
 VALUE_MIN_HIT, VALUE_MIN, VALUE_LIMIT = 0.7, 4.0, 8   # value picks: 70%+ last 15, 4%+ expected return, one per player
 VALUE_BOOKS, VALUE_MAX_PRICE = 3, 3.0   # need 3+ bookies on the line; skip long shots
 MARGIN_ONE_SIDED = 0.90                  # Over-only (ladder) prices: ~10% margin off the median
-FORM_W = {"pin": 0.15, "two": 0.2, "one": 0.25}   # how much form counts vs the market, by market source
+FORM_W = {"pin": 0.15, "fd": 0.17, "two": 0.2, "one": 0.25}   # how much form counts vs the market, by market source
 SHRINK = 8                               # pseudo-games pulling the form estimate toward the market
 VALUE_CAP = 15.0                         # expected return above this = stale/wrong price, not value
 # NBL props at Aussie bookies are nearly all Over-only ladders (no Unders, no Pinnacle), so a two-sided-only rule
@@ -349,20 +349,22 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                     if k not in best or o["price"] > best[k][0]:
                         best[k] = (o["price"], _book(b), m["key"].endswith("_alternate"))
         # Pinnacle (sharp) no-vig chance of the Over, per (market, player, point)
-        pin = {}
-        sb = ev.get("sharp") or {}
-        for m in sb.get("markets", []):
-            mk = m["key"].replace("_alternate", "")
-            if mk not in ST:
-                continue
-            pr = {}
-            for o in m.get("outcomes", []):
-                if o.get("point") is not None and o.get("description"):
-                    pr.setdefault((mk, o["description"], float(o["point"])), {})[o.get("name")] = o["price"]
-            for k, sides in pr.items():
-                if "Over" in sides and "Under" in sides:
-                    io, iu = 1 / sides["Over"], 1 / sides["Under"]
-                    pin[k] = io / (io + iu)
+        # FanDuel (sharp2) fills any line Pinnacle doesn't post; pinsrc says which book each one came from
+        pin, pinsrc = {}, {}
+        for skey, tag in (("sharp", "pin"), ("sharp2", "fd")):
+            sb = ev.get(skey) or {}
+            for m in sb.get("markets", []):
+                mk = m["key"].replace("_alternate", "")
+                if mk not in ST:
+                    continue
+                pr = {}
+                for o in m.get("outcomes", []):
+                    if o.get("point") is not None and o.get("description"):
+                        pr.setdefault((mk, o["description"], float(o["point"])), {})[o.get("name")] = o["price"]
+                for k, sides in pr.items():
+                    if k not in pin and "Over" in sides and "Under" in sides:
+                        io, iu = 1 / sides["Over"], 1 / sides["Under"]
+                        pin[k], pinsrc[k] = io / (io + iu), tag
         h, a = teams.get(ev["home_team"]), teams.get(ev["away_team"])
         top, vtop = {}, {}
         for (mk, desc, pt), (price, book, ladder) in best.items():
@@ -403,7 +405,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
             ov, un = allp.get(k3, {}), allu.get(k3, {})
             both = [(1 / ov[bk]) / (1 / ov[bk] + 1 / un[bk]) for bk in ov if bk in un]
             if k3 in pin:
-                p_mkt, src = pin[k3], "pin"
+                p_mkt, src = pin[k3], pinsrc[k3]
             elif len(both) >= 3:
                 p_mkt, src = _median(sorted(both)), "two"
             else:
@@ -577,7 +579,7 @@ def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich
         ov, un = allp.get(k3, {}), allu.get(k3, {})
         both = [(1 / un[bk]) / (1 / ov[bk] + 1 / un[bk]) for bk in un if bk in ov]
         if k3 in pin:
-            p_mkt, src = 1 - pin[k3], "pin"
+            p_mkt, src = 1 - pin[k3], pinsrc[k3]
         elif len(both) >= 3:
             p_mkt, src = _median(sorted(both)), "two"
         else:
