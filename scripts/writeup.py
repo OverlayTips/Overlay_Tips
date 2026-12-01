@@ -87,6 +87,11 @@ def writeup(it):
     secs, sec = {}, "Form"   # labelled paragraphs: Form, Matchup, Role, Game, Price, Verdict
     def add(t):
         secs.setdefault(sec, []).append(t)
+    pts, mark = {}, [0]   # score each section added, so the verdict only names what actually backs the bet
+    def go(new):
+        pts[sec] = pts.get(sec, 0) + score - mark[0]
+        mark[0] = score
+        return new
 
     # 1. form
     l10, l5 = it.get("l10") or [0, 0], it.get("l5") or [0, 0]
@@ -133,7 +138,7 @@ def writeup(it):
         except ValueError:
             pass
 
-    sec = "Matchup"
+    sec = go("Matchup")
     # 3. matchup: how tonight's opponent defends his position for this stat
     mu = it.get("mu")
     if mu and opp:
@@ -149,7 +154,7 @@ def writeup(it):
         else:
             add(f"{_cap(_the(opp))} sit around the middle of the league defending {pos} on {stat}.")
 
-    sec = "Role"
+    sec = go("Role")
     # 3b. NFL: workload trend, what the defence gives up to his position, game script
     nf = it.get("nfl") or {}
     u = nf.get("use")
@@ -164,7 +169,7 @@ def writeup(it):
         if u.get("catch") is not None:
             s += f", and he catches {u['catch']}% of his targets"
         add(s + ".")
-    sec = "Matchup"
+    sec = go("Matchup")
     df = nf.get("def")
     if df:
         pos = {"QB": "quarterbacks", "RB": "running backs", "WR": "receivers", "TE": "tight ends"}.get(df["pos"], "his position")
@@ -179,7 +184,7 @@ def writeup(it):
             score -= sgn
         else:
             add(f"{_cap(_the(df['opp']))} are around the league average against {pos} on {stat} ({_num(df['avg'])} a game).")
-    sec = "Game"
+    sec = go("Game")
     gm = nf.get("gm")
     if gm:
         sp, tt = gm["spread"], gm["tt"]
@@ -204,7 +209,7 @@ def writeup(it):
             score -= sgn
         add(s + ("" if s.endswith(".") else "."))
 
-    sec = "Matchup"
+    sec = go("Matchup")
     # 4. head-to-head
     h2h = [m for m in (it.get("h2h") or []) if len(m) > 3]
     if h2h and opp:
@@ -216,7 +221,7 @@ def writeup(it):
             add(f"His last {len(h2h)} games against {_the(opp)}: {_list(vals)}, landing this bet {k} of {len(h2h)} times.")
         score += 1 if k * 2 > len(h2h) else (-1 if k * 2 < len(h2h) else 0)
 
-    sec = "Role"
+    sec = go("Role")
     # 5. role: a teammate out, projected minutes, blowout risk
     wo = it.get("wo")
     if wo:
@@ -239,7 +244,7 @@ def writeup(it):
             add("The spread points to a possible blowout, which could cut into his minutes late"
                        + (" and help the Under." if under else "."))
             score -= sgn
-    sec = "Game"
+    sec = go("Game")
     pace = it.get("pace")
     if isinstance(pace, (int, float)) and abs(pace) >= 2:
         fast = pace > 0
@@ -247,7 +252,7 @@ def writeup(it):
                    + ("so more chances to get there." if fast and not under else "which works against the Under." if fast
                       else "which suits the Under." if under else "which takes a few chances away."))
 
-    sec = "Price"
+    sec = go("Price")
     # 6. price
     pr = it.get("price")
     prices = sorted((it.get("prices") or {}).values())
@@ -266,20 +271,26 @@ def writeup(it):
             score += it["prob"] * 100 > need + 2
         add(s + ".")
 
-    sec = "Role"
+    sec = go("Role")
     # 7. injury flag
     inj = it.get("inj")
     if inj in ("Q", "GTD"):
         add(f"He's listed {'questionable' if inj == 'Q' else 'as a game-time decision'}, so wait for confirmation he plays.")
 
-    sec = "Verdict"
+    sec = go("Verdict")
     # 8. the lean
     if weak:
         add(f"His recent form doesn't back it up ({l10[0]} of {l10[1]}), so this one is mostly about the price. Keep the stake small.")
-    elif score >= 3 and not pr:
-        add(f"Form, role and matchup mostly point the same way, so the {last} {'Under' if under else 'Over'} looks the right side of this line.")
     elif score >= 3:
-        add(f"Form, role and price mostly point the same way, so the {last} {'Under' if under else 'Over'} is one we like at this number.")
+        side = 'Under' if under else 'Over'
+        label = {"Form": "form", "Matchup": "matchup", "Role": "role", "Game": "game script", "Price": "price"}
+        good = [label[k] for k in label if pts.get(k, 0) > 0]
+        bad = [label[k] for k in label if pts.get(k, 0) < 0]
+        backs = (_cap(good[0]) + " backs it" if len(good) == 1 else
+                 f"{_cap(good[0])} and {good[1]} both point the same way" if len(good) == 2 else
+                 _cap(", ".join(good[:-1])) + f" and {good[-1]} all point the same way") if good else "The signals lean this way"
+        backs += f", despite some doubt on {_list(bad)}" if bad else ""
+        add(f"{backs}, so the {last} {side} " + ("looks the right side of this line." if not pr else "is one we like at this number."))
     elif score >= 1:
         add(f"On balance it leans the {'Under' if under else 'Over'}, but it's not without risk.")
     elif not pr:
