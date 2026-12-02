@@ -380,6 +380,10 @@ def collect(now):
             if not backed(o.get("form")):
                 print(f"skipped (stats don't back it, {o['form'][0]}/{o['form'][1]}): {o['pick']}")
                 continue
+            fm = o.get("form")
+            if o.get("desc") and not (fm and len(fm) >= 2 and (fm[1] or 0) >= MIN_FORM_GAMES):
+                print(f"skipped (player prop with no stats logged): {o['pick']}")   # price alone isn't enough
+                continue
             out.append({"tag": tag(o), "key": f"ov|{o['game']}|{o['market']}|{o['pick']}",
                         "edge": o["edge_pct"], "price": o["price"], "start": o.get("start", ""),
                         "text": f"{with_team(o['pick'], teams)}{tag(o)} ({o['market']}) @ {o['price']:.2f} {o['book']}",
