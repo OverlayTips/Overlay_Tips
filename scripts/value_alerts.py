@@ -24,6 +24,11 @@ MIN_VALUE = 4.0      # % edge needed to alert
 # Hot stats picks are rated on the sharp edge, not our form model's (the model can only make a pick smaller).
 # Racing is exempt: it's rated against Betfair's Hub model, there's no Pinnacle/FanDuel line. SHARP_ONLY=0 turns it off.
 SHARP_ONLY = os.environ.get("SHARP_ONLY", "1") != "0"
+# Leagues no sharp book prices props for. NBL: Pinnacle/FanDuel don't post NBL props, so the sharp-only rule
+# (2 Dec) blocked nearly every NBL alert, and NBL props were the best market in the log (9-3, +4.9% CLV).
+# These alert against the Aussie market instead, on a higher bar; the bet log's CLV mutes still police them.
+SHARP_EXEMPT = {x.strip() for x in os.environ.get("SHARP_EXEMPT", "basketball_nbl").split(",") if x.strip()}
+EXEMPT_MIN = float(os.environ.get("EXEMPT_MIN", "6.0"))
 SHARP_NAME = {"pin": "Pinnacle", "fd": "FanDuel"}
 REALERT_PRICE = 0.05   # same pick alerts again only when the price is up this much (or the edge is up 3+ points)
 MAX_PRICE = float(os.environ.get("MAX_PRICE", "2.0"))   # sports bets over this price never alert (racing exempt)
@@ -400,7 +405,11 @@ def collect(now):
                 or (v.get("price") or 0) > MAX_PRICE:
             continue
         edge = v["value"]
-        if SHARP_ONLY:
+        if SHARP_ONLY and v.get("sk") in SHARP_EXEMPT and v.get("msrc") not in SHARP_SRC:
+            if edge < EXEMPT_MIN:
+                print(f"skipped (no sharp line, {edge:+.1f}% under {EXEMPT_MIN:g}%): {v['player']} {v['line']} {v['stat']}")
+                continue
+        elif SHARP_ONLY:
             if v.get("msrc") not in SHARP_SRC or not v.get("mkt"):
                 print(f"skipped (no Pinnacle/FanDuel line): {v['player']} {v['line']} {v['stat']}")
                 continue
@@ -418,7 +427,8 @@ def collect(now):
                     "text": f"{with_team(v['player'], teams)}{tag(v)} {v['line']} {v['stat']} @ {v['price']:.2f} {v['book']}",
                     "sel": f"{with_team(v['player'], teams)}{tag(v)} {v['line']} {v['stat']}", "book": v["book"],
                     "game": v.get("game", ""), "lg": v.get("lg", ""), "emoji": emoji(v.get("sk"), v.get("lg")),
-                    "sub": (f"fair {1 / v['mkt']:.2f} ({SHARP_NAME[v['msrc']]})" if SHARP_ONLY else f"fair {100*v.get('prob',0):.0f}%"),
+                    "sub": (f"fair {1 / v['mkt']:.2f} ({SHARP_NAME[v['msrc']]})" if SHARP_ONLY and v.get("msrc") in SHARP_NAME
+                            else f"fair {1 / v['prob']:.2f} (Aussie market + form)" if v.get("prob") else ""),
                     "why": analysis(v, side),
                     "add": add, "src_item": v,   # devil's advocate reads the model's numbers off this
                     "log": {"ev": v.get("ev"), "mk": v.get("mk"), "desc": v.get("desc") or v["player"], "side": side,
@@ -441,8 +451,9 @@ def collect(now):
             if o["edge_pct"] < floor(o) or started(o.get("start", ""), now) or o["price"] > MAX_PRICE:
                 continue
             if SHARP_ONLY and o.get("fair_src") not in SHARP_SRC:
-                print(f"skipped (no Pinnacle/FanDuel line): {o['pick']}")
-                continue
+                if o.get("sport_key") not in SHARP_EXEMPT or o["edge_pct"] < EXEMPT_MIN:
+                    print(f"skipped (no Pinnacle/FanDuel line): {o['pick']}")
+                    continue
             if o.get("model") and not o["model"].get("agree"):
                 print(f"skipped (Betfair's model disagrees): {o['pick']}")
                 continue
