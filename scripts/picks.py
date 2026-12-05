@@ -143,6 +143,35 @@ def sharp_fair(ev, mk, desc, sides, main, key="sharp"):
     return {s: v / tot for s, v in pr.items()}
 
 
+STEAM_WINDOW = timedelta(hours=float(os.environ.get("STEAM_HOURS", "3")))
+
+
+def sharp_move(hist, ev_id, mk, desc, side, point, fair_now, book_key, price_now, now):
+    """How the SHARP fair price on this side moved over the last STEAM_WINDOW, at the same line:
+    {"pct": +x (fair shortened = sharp money came for our side) / -x (drifted away), "from": old fair,
+     "stale": True if our bookie's price hasn't followed (same or longer than before)} or None.
+    The best CLV there is: Pinnacle moves, the Aussie bookie hasn't caught up yet. Reads hist[ev]["px"]
+    (fetch_odds.record_bookies; snapshots carry the fair price's source as a 4th element)."""
+    ser = (((hist or {}).get(ev_id) or {}).get("px") or {}).get(f"{mk}|{desc}") or []
+    base = None
+    for ts, snap in ser:
+        x = snap.get(side)
+        if not x or len(x) < 4 or x[3] not in ("pin", "fd") or not x[1] or x[0] != point:
+            continue
+        try:
+            t = _parse(ts)
+        except Exception:
+            continue
+        if now - t <= STEAM_WINDOW and (now - t) >= timedelta(minutes=4):
+            base = (x[1], (x[2] or {}).get(book_key))
+            break   # oldest snapshot inside the window
+    if not base or not fair_now:
+        return None
+    pct = (base[0] / fair_now - 1) * 100
+    stale = base[1] is not None and price_now >= base[1] - 0.005
+    return {"pct": round(pct, 1), "from": base[0], "stale": stale}
+
+
 BF_COMM = float(os.environ.get("BF_COMMISSION", "6")) / 100   # Betfair commission on winnings (set yours)
 
 
@@ -200,8 +229,9 @@ def compute(events, props, hist, now):
             books = set.intersection(*(set(b) for b in sides.values()))
             fair = sharp_fair(ev, mk, desc, sides, main)
             src = "pin" if fair else "mkt"
+            fair2 = sharp_fair(ev, mk, desc, sides, main, key="sharp2")   # FanDuel: a second sharp opinion
             if not fair:
-                fair = sharp_fair(ev, mk, desc, sides, main, key="sharp2")
+                fair, fair2 = fair2, {}
                 src = "fd" if fair else "mkt"
             if not fair and len(books) >= MIN_BOOKS:
                 per = {s: [] for s in sides}
@@ -227,12 +257,16 @@ def compute(events, props, hist, now):
                 price, book = best[s]
                 edge = price * fp - 1
                 if (EDGE_MIN if src in ("pin", "fd") else EDGE_MIN_MKT) <= edge <= EDGE_MAX:
+                    sm = sharp_move(hist, ev["id"], mk, desc, s, main.get(s), round(1 / fp, 3), book, price, now) \
+                        if src in ("pin", "fd") else None
                     overlays.append({"sport": ev.get("sport_title"), "sport_key": ev.get("sport_key"), "game": _game(ev), "start": ev["commence_time"],
                                      "market": _mlabel(mk), "pick": sel(s), "price": price,
                                      "book": SHORT.get(book, book), "fair": round(1 / fp, 2),
                                      "edge_pct": round(edge * 100, 1), "books": len(books), "fair_src": src,
                                      # raw keys so the bet log can find this exact selection again (closing price, result)
-                                     "ev": ev["id"], "mk": mk, "desc": desc, "side": s, "point": main.get(s)})
+                                     "ev": ev["id"], "mk": mk, "desc": desc, "side": s, "point": main.get(s),
+                                     **({"fair2": round(1 / fair2[s], 3)} if fair2.get(s) else {}),
+                                     **({"steam": sm} if sm else {})})
             if len(best) == len(sides) and (mk != "h2h" or len(sides) >= 2):
                 pct = sum(1 / p for p, _ in best.values())
                 if pct < 1:

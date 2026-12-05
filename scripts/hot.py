@@ -437,7 +437,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                         best[k] = (o["price"], _book(b), m["key"].endswith("_alternate"))
         # Pinnacle (sharp) no-vig chance of the Over, per (market, player, point)
         # FanDuel (sharp2) fills any line Pinnacle doesn't post; pinsrc says which book each one came from
-        pin, pinsrc = {}, {}
+        pin, pinsrc, fd_only = {}, {}, {}
         for skey, tag in (("sharp", "pin"), ("sharp2", "fd")):
             sb = ev.get(skey) or {}
             for m in sb.get("markets", []):
@@ -449,9 +449,12 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                     if o.get("point") is not None and o.get("description"):
                         pr.setdefault((mk, o["description"], float(o["point"])), {})[o.get("name")] = o["price"]
                 for k, sides in pr.items():
-                    if k not in pin and "Over" in sides and "Under" in sides:
+                    if "Over" in sides and "Under" in sides:
                         io, iu = 1 / sides["Over"], 1 / sides["Under"]
-                        pin[k], pinsrc[k] = io / (io + iu), tag
+                        if tag == "fd":
+                            fd_only[k] = io / (io + iu)   # second sharp opinion (value_alerts checks they agree)
+                        if k not in pin:
+                            pin[k], pinsrc[k] = io / (io + iu), tag
         h, a = teams.get(ev["home_team"]), teams.get(ev["away_team"])
         top, vtop = {}, {}
         for (mk, desc, pt), (price, book, ladder) in best.items():
@@ -544,6 +547,8 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                 "prices": dict(sorted(allp[(mk, desc, pt)].items(), key=lambda x: -x[1])),
                 "games": [[g[0], g[1], g[2], f(g), round(g[3]) if sport != "americanfootball_nfl" else None] for g in l10],   # 5th = minutes (write-up workload)
             }
+            if src == "pin" and k3 in fd_only:
+                item["mkt2"] = round(fd_only[k3], 3)
             if moved:
                 item["moved"] = moved
             if role:

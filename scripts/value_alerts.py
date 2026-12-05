@@ -62,18 +62,81 @@ MODEL_OVER_MKT = float(os.environ.get("MODEL_OVER_MKT", "5.0"))
 SHARP_SRC = {"pin", "fd"}
 
 
+# ---- CLV rules (Dec 2026) ----
+# Sharp move: Pinnacle/FanDuel's fair price on our side shortened STEAM_PCT%+ in the last few hours at the same line,
+# and the Aussie bookie hasn't followed. That's the most reliable CLV there is, so it alerts on a smaller edge.
+STEAM_PCT = float(os.environ.get("STEAM_PCT", "3"))
+STEAM_MIN = float(os.environ.get("STEAM_MIN", "3"))
+DRIFT_PCT = float(os.environ.get("DRIFT_PCT", "3"))      # sharp price drifting AWAY from our side this much: skip
+# Early lines: Pinnacle's props open on low limits and move a lot, so far out it needs a bigger edge,
+# unless FanDuel agrees or the sharp line is already moving our way
+EARLY_HOURS = float(os.environ.get("EARLY_HOURS", "12"))
+EARLY_MIN = float(os.environ.get("EARLY_MIN", "6"))
+# Unders: late news (limits lifted, teammates out, a starting spot) mostly pushes numbers up, so Unders bleed CLV
+UNDER_EDGE = float(os.environ.get("UNDER_EDGE", "5.5"))
+
+
+def steam(x):
+    """The sharp-move record on a source item (picks.sharp_move), or {}."""
+    return (x or {}).get("steam") or {}
+
+
+def steamed(x):
+    return (steam(x).get("pct") or 0) >= STEAM_PCT
+
+
+def floor(x):
+    """Minimum edge to alert: lower when the sharp line has just moved our way."""
+    return min(MIN_VALUE, STEAM_MIN) if steamed(x) else MIN_VALUE
+
+
+def second_sharp(p):
+    """Edge (%) against the OTHER sharp book's fair price (FanDuel when Pinnacle set it), or None."""
+    v = p.get("src_item") or {}
+    if v.get("fair2"):
+        return (p["price"] / v["fair2"] - 1) * 100
+    if v.get("mkt2"):
+        return (p["price"] * v["mkt2"] - 1) * 100
+    return None
+
+
+def clv_rules(p):
+    """Why this pick fails the CLV rules, or None."""
+    v, lg = p.get("src_item") or {}, p.get("log") or {}
+    sm = steam(v)
+    if (sm.get("pct") or 0) <= -DRIFT_PCT:
+        return f"sharp line drifting away from it ({sm['pct']:+.1f}% in the last few hours)"
+    if steamed(v):
+        return None   # the sharp money's coming our way: the other bars don't apply
+    if lg.get("side") == "Under" and lg.get("desc") and p["edge"] < UNDER_EDGE:
+        return f"Under under {UNDER_EDGE:g}% edge"
+    try:
+        hrs = (datetime.fromisoformat(p["start"].replace("Z", "+00:00")) - datetime.now(timezone.utc)).total_seconds() / 3600
+    except Exception:
+        hrs = 0
+    if hrs > EARLY_HOURS and p["edge"] < EARLY_MIN:
+        e2 = second_sharp(p)
+        if e2 is None or e2 < MIN_VALUE:
+            return (f"{hrs:.0f}h out on {p['edge']:.1f}% (early lines need {EARLY_MIN:g}%, "
+                    + ("or FanDuel agreeing)" if e2 is None else f"FanDuel only {e2:+.1f}%)"))
+    return None
+
+
 def refine(p, form=None, ladder=False):
     """Why this pick misses the tighter bars, or None when it can alert."""
     lg = p.get("log") or {}
     if not lg:
         return None   # racing
+    why = clv_rules(p)
+    if why:
+        return why
     mk = str(lg.get("mk") or "").replace("_alternate", "")
     if not lg.get("desc"):   # game market (H2H / line / total)
         if str(lg.get("sport_key") or "").startswith("soccer"):
             return "soccer game market"
         if lg.get("src") != "pin":
             return "game market without a Pinnacle price"
-        if p["edge"] < GAME_MIN:
+        if p["edge"] < GAME_MIN and not (steamed(p.get("src_item")) and steam(p.get("src_item")).get("stale")):
             return f"game market under {GAME_MIN:g}% edge"
         return None
     if str(lg.get("sport_key") or "") == "americanfootball_nfl":
@@ -333,7 +396,7 @@ def collect(now):
     hot = load(os.path.join(OUT, "hot.json"), {})
     teams = team_map(hot)
     for v in hot.get("value") or []:
-        if (v.get("value") or 0) < MIN_VALUE or started(v.get("start", ""), now) or not backed(v.get("l10")) \
+        if (v.get("value") or 0) < floor(v) or started(v.get("start", ""), now) or not backed(v.get("l10")) \
                 or (v.get("price") or 0) > MAX_PRICE:
             continue
         edge = v["value"]
@@ -342,7 +405,7 @@ def collect(now):
                 print(f"skipped (no Pinnacle/FanDuel line): {v['player']} {v['line']} {v['stat']}")
                 continue
             sharp = round((v["price"] * v["mkt"] - 1) * 100, 1)   # edge v the sharp no-vig chance
-            if sharp < MIN_VALUE:
+            if sharp < floor(v):
                 print(f"skipped (only {sharp:+.1f}% v {SHARP_NAME[v['msrc']]}): {v['player']} {v['line']} {v['stat']}")
                 continue
             edge = min(edge, sharp)
@@ -375,7 +438,7 @@ def collect(now):
             print(f"::warning::couldn't read picks.json: {e}")
             summ = {}
         for o in summ.get("overlays") or []:
-            if o["edge_pct"] < MIN_VALUE or started(o.get("start", ""), now) or o["price"] > MAX_PRICE:
+            if o["edge_pct"] < floor(o) or started(o.get("start", ""), now) or o["price"] > MAX_PRICE:
                 continue
             if SHARP_ONLY and o.get("fair_src") not in SHARP_SRC:
                 print(f"skipped (no Pinnacle/FanDuel line): {o['pick']}")
@@ -776,7 +839,7 @@ def main():
     except Exception as e:
         print(f"::warning::racing morning push failed: {e}")
     new, seen = [], set()
-    for p in sorted(collect(now), key=lambda x: -x["edge"]):
+    for p in sorted(collect(now), key=lambda x: (not steamed(x.get("src_item")), -x["edge"])):   # sharp moves first: they go stale fastest
         # the same bet can come from two sources (Hot stats value + the odds overlays) under different names
         # ("8+ Pts + Reb" vs "Over 7.5 (Points Rebounds)"): one identity for both, best edge wins
         ck = same_bet(p)
@@ -807,9 +870,13 @@ def main():
                 print(f"skipped (starting): {p['sel']}")
                 continue
             lg = f" ({p['lg']})" if p.get("lg") else ""
-            title = ("⬆️ Better price · " if p.get("again") else "💰 ") + f"+{p['edge']:.1f}% · {p['sel']}"
+            sm = steam(p.get("src_item")) if steamed(p.get("src_item")) else {}
+            title = ("⬆️ Better price · " if p.get("again") else "⚡ Sharp move · " if sm else "💰 ") + f"+{p['edge']:.1f}% · {p['sel']}"
             lines = [f"{p['emoji']} {p['game']}{lg} · {tip(p['start'])}",
-                     f"${p['price']:.2f} at {p['book']} · {pstake(p):g}U · {p['sub']}"] + p.get("why", [])
+                     f"${p['price']:.2f} at {p['book']} · {pstake(p):g}U · {p['sub']}"
+                     + (f"\n⚡ The sharp price came in from ${sm['from']:.2f} in the last few hours"
+                        + (f" and {p['book']} hasn't moved yet. Get on before it does." if sm.get("stale") else ".")
+                        if sm else "")] + p.get("why", [])
             acts = [{"action": "view", "label": "Log bet", "url": p["add"], "clear": False}] if p["add"] else []
             acts.append({"action": "view", "label": "Odds tracker", "url": SITE + "/odds.html", "clear": False})
             if p["key"].startswith("race|"):   # Gemini reads the form guide for racing alerts: BACK / PASS (flag only)
@@ -908,6 +975,7 @@ def main():
                  # who got it in the app: props go to Daily card + VIP, game bets and racing to VIP only
                  "tier": "held" if p.get("held") else alert_tier(p),   # held = Gemini PASS, never posted
                  # devil's advocate's case against (flag only), so the bet log can show if it's worth listening to
+                 **({"sm": steam(p.get("src_item")).get("pct")} if steam(p.get("src_item")) else {}),   # sharp move at alert time
                  **({"da": p["da"]["score"]} if p.get("da") else {}),
                  **({"dai": p["da"]["ai"]["level"]} if (p.get("da") or {}).get("ai") else {}),
                  **({"dav": p["da"]["ai"]["verdict"]} if ((p.get("da") or {}).get("ai") or {}).get("verdict") else {})}

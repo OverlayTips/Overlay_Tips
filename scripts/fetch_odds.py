@@ -56,6 +56,39 @@ _SOCCER = ("player_goal_scorer_anytime,player_first_goal_scorer,player_shots_on_
 PROP_MARKETS.update({lg: _SOCCER for lg in _SOCCER_PROP_LEAGUES})
 PROPS_EVERY = timedelta(hours=float(os.environ.get("PROPS_EVERY_HOURS", "6")))
 PROPS_WINDOW = timedelta(hours=float(os.environ.get("PROPS_WINDOW_HOURS", "48")))
+# CLV: stale Aussie prop prices get fixed within 10-20 min of a sharp move, so a flat 30-min re-pull misses most of
+# them. Re-pull more often the closer the game is (that's when news lands and lines move), less often far out.
+PROPS_NEAR = [(timedelta(hours=3), timedelta(minutes=float(os.environ.get("PROPS_NEAR_MIN", "10")))),
+              (timedelta(hours=8), timedelta(minutes=float(os.environ.get("PROPS_MID_MIN", "20"))))]
+PROPS_FAR, PROPS_FAR_EVERY = timedelta(hours=24), timedelta(minutes=float(os.environ.get("PROPS_FAR_MIN", "60")))
+INJ_REFRESH = timedelta(hours=12)   # NBA injury report / lineups changed: re-pull NBA games starting within this
+
+
+def props_every(start):
+    """How stale a game's props can get before the next re-pull. PROPS_EVERY (the workflow's setting) is the
+    normal gap; near tip it tightens, more than a day out it loosens. PROPS_EVERY 0 (fresh_props) always wins."""
+    if PROPS_EVERY <= timedelta(0):
+        return PROPS_EVERY
+    left = start - NOW
+    for within, every in PROPS_NEAR:
+        if left <= within:
+            return min(PROPS_EVERY, every)
+    return max(PROPS_EVERY, PROPS_FAR_EVERY) if left > PROPS_FAR else PROPS_EVERY
+
+
+def injury_sig():
+    """Fingerprint of the NBA injury report + confirmed lineups, so a change re-pulls tonight's NBA props
+    straight away (that's exactly when the bookies' prices go stale)."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import injuries
+        a = injuries.Availability()
+        if not a.ok:
+            return None
+        return hashlib.sha1(json.dumps([sorted(a.inj.items()), sorted(a.confirmed)]).encode()).hexdigest()[:12]
+    except Exception as e:
+        print("injury fingerprint failed:", type(e).__name__, e)
+        return None
 SHARP_BOOK = os.environ.get("SHARP_BOOK", "pinnacle")
 # Pinnacle = the benchmark "true" price. Game markets: every sport ("*"). Props: where Pinnacle actually posts them
 # (only markets that come back are charged, so asking where it has none is free).
@@ -192,10 +225,16 @@ def record_bookies(hist, ev):
     he = hist.setdefault(ev["id"], {"commence_time": ev["commence_time"], "series": {}})
     px = he.setdefault("px", {})
     for mk, desc, sides, main in picks._groups(ev):
-        if not desc or len(sides) < 2:
-            continue
+        if len(sides) < 2 or (not desc and not ev.get("sharp")):
+            continue   # game markets only with a Pinnacle price (sharp-move alerts read this history)
         books = set.intersection(*(set(b) for b in sides.values()))
-        fair = picks.sharp_fair(ev, mk, desc, sides, main)
+        fair, src = picks.sharp_fair(ev, mk, desc, sides, main), "pin"
+        if not fair and desc:
+            fair, src = picks.sharp_fair(ev, mk, desc, sides, main, key="sharp2"), "fd"
+        if not fair:
+            src = "mkt"
+        if not fair and not desc:
+            continue
         if not fair and len(books) >= picks.MIN_BOOKS:
             per = {s: [] for s in sides}
             for b in books:
@@ -204,8 +243,8 @@ def record_bookies(hist, ev):
                 for s in sides:
                     per[s].append(inv[s] / tot)
             fair = {s: picks.median(v) for s, v in per.items()}
-        snap = {s: [main.get(s), round(1 / fair[s], 3) if fair.get(s) else None,
-                    {b: p for b, (p, _) in bk.items()}] for s, bk in sides.items()}
+        snap = {s: [main.get(s), round(1 / fair[s], 3) if (fair or {}).get(s) else None,
+                    {b: p for b, (p, _) in bk.items()}, src] for s, bk in sides.items()}
         ser = px.setdefault(f"{mk}|{desc}", [])
         if ser and ser[-1][1] == snap:
             continue
@@ -295,6 +334,10 @@ def main():
     fetched = dict((prev.get("props") or {}).get("fetched", {}))
     props = {}
     prop_calls = 0
+    inj_sig = injury_sig()
+    inj_changed = bool(inj_sig and (prev.get("props") or {}).get("inj_sig") not in (None, inj_sig))
+    if inj_changed:
+        print("NBA injury report / lineups changed: re-pulling NBA props for games in the next 12h")
     for ev in events:
         sk = ev["sport_key"]
         if sk.startswith("rugbyleague_") and sk not in PROP_MARKETS:   # league comps beyond the NRL (e.g. the World Cup): try scorers
@@ -308,7 +351,8 @@ def main():
                 props[ev["id"]] = old_props[ev["id"]]
             continue
         last = fetched.get(ev["id"])
-        if last and NOW - parse(last) < PROPS_EVERY and ev["id"] in old_props:
+        news = inj_changed and sk == "basketball_nba" and start - NOW <= INJ_REFRESH
+        if last and NOW - parse(last) < props_every(start) and ev["id"] in old_props and not news:
             props[ev["id"]] = old_props[ev["id"]]
             continue
         data, n = fetch_props(api, sk, ev)
@@ -339,6 +383,8 @@ def main():
     hist = (prev.get("history") or {}).get("events", {})
     for ev in events:
         record(hist, ev)
+        if ev.get("sharp"):
+            record_bookies(hist, ev)   # game markets with a Pinnacle price: sharp-move alerts need its history
     for ev in props.values():
         if ev.get("fetched") == TS:
             record(hist, ev)
@@ -485,6 +531,16 @@ def main():
                     keep.append(it)
                 hj[lst] = keep
             legs = [l for l in legs if l.get("lg") == "NBL" or not avail.check(l.get("player"), l.get("team"))["drop"]]
+        try:   # sharp moves on the value props: did Pinnacle / FanDuel just move toward this side? (picks.sharp_move)
+            import picks as _pk
+            for it in hj.get("value") or []:
+                if it.get("msrc") in ("pin", "fd") and it.get("mkt") and it.get("ev") and it.get("desc"):
+                    sm = _pk.sharp_move(hist, it["ev"], it["mk"], it["desc"], "Over", it["point"],
+                                        round(1 / it["mkt"], 3), None, it["price"], NOW)
+                    if sm:
+                        it["steam"] = sm
+        except Exception as e:
+            print("sharp moves (hot) failed:", type(e).__name__, e)
         try:   # tipster-style write-up per prop, built only from the numbers above (writeup.py)
             import writeup
             for lst in ("items", "value", "cold"):
@@ -554,6 +610,7 @@ def main():
         "props": {
             "events": sorted(props.values(), key=lambda e: e["commence_time"]),
             "fetched": fetched,
+            "inj_sig": inj_sig or (prev.get("props") or {}).get("inj_sig"),
         },
         "history": {"updated": TS, "events": hist},
     }

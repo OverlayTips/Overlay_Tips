@@ -32,6 +32,8 @@ KEY = os.environ.get("ODDS_ALERTS_KEY", "").strip()
 MEL = ZoneInfo("Australia/Melbourne")
 KEEP = timedelta(days=180)
 MUTE_MIN, MUTE_CLV = 100, -1.0     # 100+ alerts with average CLV under -1% -> stop alerting that bucket
+# ...and sooner on a clearer signal: 40+ with average CLV under -2% (league + prop/game, or a single market)
+MUTE_EARLY_MIN, MUTE_EARLY_CLV = int(os.environ.get("MUTE_EARLY_MIN", "40")), float(os.environ.get("MUTE_EARLY_CLV", "-2"))
 # one market (e.g. NBA Pts + Reb): 20+ graded bets in the last 14 days losing 15%+ of stakes -> stop alerting it;
 # the window rolls, so a mute lifts by itself once the bad run ages out
 MK_MUTE_MIN, MK_MUTE_ROI, MK_MUTE_DAYS = 20, -15.0, 14
@@ -343,6 +345,34 @@ def volume_check(bets, now):
     return (n, avg) if avg >= VOLUME_MIN_AVG and n < VOLUME_DROP * avg else None
 
 
+LEADS = (("12h+ before start", 12, 1e9), ("3-12h before", 3, 12), ("Under 3h before", -1, 3))
+
+
+def lead_hours(b):
+    try:
+        return (_parse(b["start"]) - _parse(b["t"])).total_seconds() / 3600
+    except Exception:
+        return None
+
+
+def clv_splits(bets):
+    """Where the CLV actually comes from: how long before the start we alerted, sharp-move alerts vs the rest,
+    Overs vs Unders. Tells you when to alert (and when not to)."""
+    out = []
+    for n, lo, hi in LEADS:
+        bs = [b for b in bets if (h := lead_hours(b)) is not None and lo <= h < hi]
+        if bs:
+            out.append({"name": n, **summarise(bs)})
+    for n, f in (("⚡ Sharp move alerts", lambda b: (b.get("sm") or 0) >= 3),
+                 ("Sharp line drifting away", lambda b: (b.get("sm") or 0) <= -3),
+                 ("Props: Overs", lambda b: b.get("desc") and b.get("side") == "Over"),
+                 ("Props: Unders", lambda b: b.get("desc") and b.get("side") == "Under")):
+        bs = [b for b in bets if f(b)]
+        if bs:
+            out.append({"name": n, **summarise(bs)})
+    return out
+
+
 def report(log, now):
     bets = log["bets"]
     wk = [b for b in bets if _parse(b["t"]) > now - timedelta(days=7)]
@@ -356,6 +386,9 @@ def report(log, now):
     for b in bets:
         srcs.setdefault({"pin": "Pinnacle fair", "fd": "FanDuel fair", "mkt": "Bookie consensus"}.get(b.get("src"), b.get("src") or "?"), []).append(b)
     lines += ["", "By fair-price source:"] + [line(k, summarise(v)) for k, v in srcs.items()]
+    sp = clv_splits(bets)
+    if sp:
+        lines += ["", "CLV by timing / type:"] + [line(x["name"], x) for x in sp]
     dev = devil_split(bets)
     if dev:   # devil's advocate: do picks it argued hard against actually do worse?
         lines += ["", "By devil's advocate case against:"] + [line(d["name"], d) for d in dev]
@@ -429,6 +462,7 @@ def write_public(log, now):
                        "all": summarise(done)},
            "groups": [{"name": k.replace("|", " "), **summarise(v)} for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))],
            "sources": [{"name": k, **summarise(v)} for k, v in srcs.items()],
+           "timing": clv_splits(done),   # CLV by how long before the start we alerted, sharp moves, Overs v Unders
            "devil": devil_split(done), "gemini": gemini_split(alld),   # Gemini's split keeps the held PASSes so they're graded   # how picks went by how strong the devil's advocate's case against was
            "units": days,
            "clv_days": clv_days,
@@ -525,7 +559,12 @@ def main():
     for b in bets:
         if b.get("clv") is not None and b.get("closed"):
             groups.setdefault(bucket(b), []).append(b["clv"])
-    mutes = sorted(k for k, v in groups.items() if len(v) >= MUTE_MIN and sum(v) / len(v) < MUTE_CLV)
+            if b.get("desc"):   # single prop markets too (e.g. NBA Pts + Ast), so one bad market doesn't hide in its league
+                groups.setdefault(mbucket(b), []).append(b["clv"])
+    def _bad(v):
+        avg = sum(v) / len(v)
+        return (len(v) >= MUTE_MIN and avg < MUTE_CLV) or (len(v) >= MUTE_EARLY_MIN and avg < MUTE_EARLY_CLV)
+    mutes = sorted(k for k, v in groups.items() if _bad(v))
     for k in set(mutes) - set(log.get("muted") or []):
         print(f"bet log: muting {k} (avg CLV {sum(groups[k]) / len(groups[k]):.2f}% over {len(groups[k])})")
 
