@@ -130,6 +130,8 @@ def fair_now(ev, b):
         ps = [p for p in (two_sided(bk) for bk in ev.get("bookmakers", []) if bk["key"] != "betfair_ex_au") if p]
         if len(ps) >= 3:
             prob, src = median(ps), "mkt"
+    if prob is None and desc and pt is not None and str(b.get("sport_key") or "").startswith("basketball"):
+        prob, src = _shifted(ev, b)   # the line moved off our number: read our line's chance off the new one
     best = None
     for bk in ev.get("bookmakers", []):
         if picks.MY_BOOKS and bk["key"] not in picks.MY_BOOKS:
@@ -138,6 +140,56 @@ def fair_now(ev, b):
             if (o.get("description") or "") == desc and o["name"] == side and o.get("point") == pt:
                 best = max(best or 0, o["price"])
     return (round(1 / prob, 3) if prob else None), src, best
+
+
+SHIFT_MAX = 4.0   # points: how far the market's line can be from ours and still give our line a closing price
+
+
+def _shifted(ev, b):
+    """(chance of our side at OUR line, "<src>~") when the sharp / market line has moved to another number, else
+    (None, None). Without this, a bet whose line moved (Dec 2026: Morant Under 28.5 PRA, the market went to 30.5)
+    just loses its closing price and drops out of the CLV numbers, and the bets that lost most to the close are the
+    ones that vanish, so CLV looked better than it was. Normal approximation: the no-vig chance at the new line
+    gives the market's mean; sd ~ 1.2 x sqrt(line) (close to NBA box-score spreads for points / PRA / boards)."""
+    from statistics import NormalDist
+    mk, desc, side, pt = b["mk"], b.get("desc") or "", b["side"], float(b["point"])
+
+    def lines(bk):
+        sides = {}
+        for o in _outcomes(bk, mk):
+            if (o.get("description") or "") == desc and o.get("point") is not None and o["name"] in ("Over", "Under"):
+                sides.setdefault(float(o["point"]), {})[o["name"]] = o["price"]
+        return {p: (1 / x["Over"]) / (1 / x["Over"] + 1 / x["Under"]) for p, x in sides.items() if len(x) == 2}
+
+    found = None
+    for skey, tag in (("sharp", "pin"), ("sharp2", "fd")):
+        if ev.get(skey):
+            ls = lines(ev[skey])
+            if ls:
+                found = (ls, tag)
+                break
+    if not found:
+        per = {}
+        for bk in ev.get("bookmakers", []):
+            if bk["key"] == "betfair_ex_au":
+                continue
+            for p, q in lines(bk).items():
+                per.setdefault(p, []).append(q)
+        ls = {p: median(v) for p, v in per.items() if len(v) >= 3}
+        if ls:
+            found = (ls, "mkt")
+    if not found:
+        return None, None
+    ls, tag = found
+    p2 = min(ls, key=lambda p: abs(p - pt))
+    if abs(p2 - pt) > SHIFT_MAX or abs(p2 - pt) < 1e-9:
+        return None, None
+    q_over = min(0.99, max(0.01, ls[p2]))
+    sd = max(1.0, 1.2 * (max(p2, 1.0) ** 0.5))
+    mu = p2 + sd * NormalDist().inv_cdf(q_over)   # P(X > p2) = q_over
+    over_here = 1 - NormalDist(mu, sd).cdf(pt)
+    prob = over_here if side == "Over" else 1 - over_here
+    return min(0.99, max(0.01, prob)), tag + "~"
 
 
 # ---------------- results ----------------

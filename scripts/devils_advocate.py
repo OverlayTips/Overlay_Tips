@@ -88,8 +88,17 @@ def _prop(v, side, pts):
     mins = [g[4] for g in games if len(g) > 4 and g[4]]
     if len(mins) >= 6:
         r3, r10 = sum(mins[:3]) / 3, sum(mins) / len(mins)
-        if r3 < r10 * 0.9:
+        if over and r3 < r10 * 0.9:
             pts.append((1, f"Minutes are dropping: {r3:.0f} a game over his last 3 vs {r10:.0f} over {len(mins)}"))
+        elif not over and r3 > r10 * 1.1:
+            pts.append((2, f"Minutes are climbing: {r3:.0f} a game over his last 3 vs {r10:.0f} over {len(mins)}, "
+                           f"and the under record was built on the lighter games"))
+    cb = v.get("comeback")
+    if cb:
+        pts.append((3 if not over else 1, f"Only {cb['g']} game{'s' if cb['g'] > 1 else ''} back from {cb['out']} days out, "
+                                          f"on {cb['now']:.0f} min vs {cb['pre']:.0f} before. "
+                                          + ("His minutes are about to go up, bad news for an Under" if not over
+                                             else "Could still be on a minutes limit")))
     proj, mean = v.get("proj") or {}, v.get("mean")
     if mean is not None and pt is not None and ((over and mean < pt) or (not over and mean > pt)):
         pts.append((2, f"Our own minutes x rate projection has him at {mean} for tonight, {'under' if over else 'over'} the {pt}"))
@@ -118,8 +127,11 @@ def _prop(v, side, pts):
     elif v.get("inj") == "Bench":
         pts.append((2, "Coming off the bench tonight, a smaller role than the games behind this"))
     season = v.get("season") or [0, 0]
+    l10s = v.get("l10") or [0, 0]
     if season[1] and season[1] < 8:
         pts.append((1, f"Only {season[1]} games of data this season, small sample"))
+    elif not season[1] and l10s[1] and l10s[1] < 10:
+        pts.append((1, f"The form's only {l10s[1]} games deep, small sample"))
     bk = v.get("back")
     if bk:
         pts.append((2, f"{bk['n']} could be back tonight, and he missed {bk['missed']} of the {bk['of']} games this form comes from"))
@@ -170,6 +182,8 @@ def case(p, record=None, bucket_name=None):
     try:
         if p.get("key", "").startswith("hot|"):
             _prop(src, side, pts)
+        elif p.get("key", "").startswith("ov|") and src.get("desc") and src.get("prop"):
+            _prop(src["prop"], side, pts)   # player prop overlay: judge it like one (it was getting the game-market checks)
         elif p.get("key", "").startswith("ov|"):
             _game(src, pts)
         if bucket_name:
@@ -215,6 +229,15 @@ def gemini(p, d):
         "\n\nAfter arguing against it, make the call a sharp punter would: BACK it or PASS. Don't just pass "
         "everything: most of our alerts should be backable, so pass only when the case against is real, "
         "not because there's some risk (every bet has some).\n"
+        "Hard rules for the call (these are real ways we've lost):\n"
+        "- If you'd describe the edge as small AND the data as thin, sparse or unreliable, that's a PASS, not a BACK. "
+        "A small edge only holds up on solid data.\n"
+        "- An Under (or Over) whose record leans on games he left hurt, games on a minutes limit, or games just after "
+        "coming back from a stint out is a PASS: those numbers won't repeat. Check the minutes in 'games' and any "
+        "'comeback' field.\n"
+        "- For an Under, minutes trending up (or a bigger role tonight) is a real case against; for an Over, minutes "
+        "trending down is.\n"
+        "- A news check saying he's out, or that his role/minutes are going UP for an Under (DOWN for an Over), is a PASS.\n"
         "Reply as JSON: {\"level\": \"strong\"|\"some\"|\"weak\", \"points\": [up to 3 short sentences, "
         "casual Aussie punter voice, no emojis], \"verdict\": \"back\"|\"pass\", \"why\": one short sentence "
         "on the call}. 'strong' = a real case against, 'weak' = it holds up.\n\n"
@@ -241,18 +264,23 @@ def news(p):
     {"status": "clear"|"warning"|"out", "points", "sources": [(title, url)]} or None."""
     g = _gem()
     src = p.get("src_item") or {}
-    player = src.get("player")
+    player = src.get("player") or src.get("desc")   # overlays (picks.py) carry the name as desc
+    side = (p.get("log") or {}).get("side") or src.get("side") or ""
     if not g.enabled() or not player:
         return None
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     prompt = (
-        f"It's {now}. Search the latest news for {player} ({src.get('team') or ''}, {src.get('lg') or ''}) ahead of "
+        f"It's {now}. Search the latest news for {player} ({src.get('team') or ''}, {src.get('lg') or src.get('sport') or ''}) ahead of "
         f"{src.get('game') or 'his next game'} starting {src.get('start') or 'soon'}. We're about to tip: "
         f"{p.get('sel')}.\n"
         f"Our data says his injury tag is: {src.get('inj') or 'none listed'}.\n"
         "Look ONLY for news from the last 48 hours that would change this bet: ruled out or doubtful, a minutes "
-        "restriction, moved to the bench or into the starting lineup, rest, a trade, or a key teammate's status.\n"
+        "restriction (added OR lifted), moved to the bench or into the starting lineup, rest, a trade, a return from "
+        "injury, or a key teammate's status.\n"
+        + (f"This is an {side.upper()} bet, so news that should push his minutes, usage or numbers "
+           f"{'UP (a minutes limit lifted, a teammate ruled out, a move into the starting five, ramping up after an injury)' if side == 'Under' else 'DOWN (a minutes limit, a teammate back, a move to the bench)'} "
+           "counts as a 'warning' too.\n" if side in ("Over", "Under") else "") +
         "Only report what a source actually says. If you find nothing relevant, say so; don't guess.\n"
         "Reply as JSON only: {\"status\": \"clear\"|\"warning\"|\"out\", \"points\": [up to 3 short sentences, "
         "each naming where it came from]}. 'out' = a source says he won't play, 'warning' = something that could cut "

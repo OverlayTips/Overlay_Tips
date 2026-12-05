@@ -108,6 +108,12 @@ def writeup(it):
         add(f"His role's changed: he's playing about {_num(round(rl['to']))} minutes a game over his last {rl['g']}, "
             f"{'up' if up else 'down'} from {_num(round(rl['from']))} before that, so these numbers only count games "
             f"in the new role.")
+    cb = it.get("comeback")   # back from a stint out, minutes still below where they were (hot.comeback)
+    if cb:
+        add(f"He's only {cb['g']} game{'s' if cb['g'] > 1 else ''} back from {cb['out']} days out and playing about "
+            f"{_num(round(cb['now']))} minutes, down from {_num(round(cb['pre']))} before, so his minutes should climb"
+            + (", a real worry for the Under." if under else "."))
+        score += 2 * sgn
 
     # 2. last game, workload, back-to-back (tired legs help an Under)
     games = it.get("games") or []
@@ -312,6 +318,8 @@ def prop_item(o, stats, sport_key, ctx=None):
     names = [x.strip() for x in str(o.get("game", "")).replace(" @ ", " v ").split(" v ")]
     abbrs = [teams.get(n) for n in names]
     gs, moved = hot.team_games(p, [g for g in p.get("g", []) if g[3] > 0], *(abbrs + [None, None])[:2], sport_key)
+    if not nfl:
+        gs = hot.clean_games(gs)   # drop games he left hurt (they're unders that won't repeat)
     if len(gs) < 3:
         return None
     under = side == "Under"
@@ -332,6 +340,9 @@ def prop_item(o, stats, sport_key, ctx=None):
         it["moved"] = moved
     if role:
         it["role"] = role
+    cb = None if nfl else hot.comeback(gs)
+    if cb:
+        it["comeback"] = cb
     if nfl:
         gm = o.get("gm")
         c = hot.nfl_ctx(players, p, gs, mk, f, opp, gm, o.get("_dcache"))
@@ -419,6 +430,11 @@ def overlay_writeup(o, stats_by_sport):
             it = prop_item(o, stats_by_sport[sk] or {}, sk)
             if it:
                 o["form"] = it["l10"]   # [games he landed this side, games] - value alerts skip bets his stats don't back
+                o["prop"] = {k: it[k] for k in ("player", "team", "opp", "stat", "point", "side", "l10", "l5", "avg", "games",
+                                                "h2h", "mu", "pace", "usg", "role", "moved", "comeback", "inj") if k in it}
+                o["prop"].update(price=o.get("price"), book=o.get("book"), msrc=o.get("fair_src"))   # devil's advocate reads this
+                if it.get("comeback"):
+                    o["comeback"] = it["comeback"]   # value alerts pass Unders while his minutes are still ramping up
                 return writeup(it)
         except Exception:
             pass

@@ -32,6 +32,7 @@ NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "2"))   # late news chec
 GEMINI_PER_DAY = int(os.environ.get("GEMINI_PER_DAY", "200"))   # Gemini calls a day from the alerts (free tier cap is per day)
 MIN_FORM = float(os.environ.get("MIN_FORM", "0.6"))   # player props: he must have landed this side in 60%+ of his last 15
 MIN_FORM_GAMES = 3
+UNDER_MIN_GAMES = int(os.environ.get("UNDER_MIN_GAMES", "8"))   # Unders: a short sample is often a minutes limit / injury stretch
 
 
 def backed(form):
@@ -83,6 +84,11 @@ def refine(p, form=None, ladder=False):
         if p["edge"] < NFL_MIN:
             return f"NFL prop under {NFL_MIN:g}% edge"
     v = p.get("src_item") or {}
+    cb = v.get("comeback")
+    if lg.get("side") == "Under" and cb:   # Dec 2026: Morant Under 28.5 PRA, 3 games back from a month out
+        return f"Under while he's {cb['g']} games back from {cb['out']} days out ({cb['now']:g} min vs {cb['pre']:g} before)"
+    if lg.get("side") == "Under" and len(form or []) >= 2 and (form[1] or 0) < UNDER_MIN_GAMES:
+        return f"Under on only {form[1]} games of form (needs {UNDER_MIN_GAMES})"
     if lg.get("side") == "Over" and v.get("msrc") not in SHARP_SRC and v.get("mkt") and p.get("price"):
         mkt_edge = (p["price"] * v["mkt"] - 1) * 100
         if mkt_edge < MODEL_OVER_MKT:
@@ -829,7 +835,10 @@ def main():
                         import bet_log
                         bk = bet_log.bucket({"lg": p.get("lg"), "sport_key": p["log"]["sport_key"], "desc": p["log"].get("desc")}).replace("|", " ")
                     p["da"] = da.case(p, load(os.path.join(OUT, "record.json"), {}), bk)
-                    if p["key"].startswith("hot|") and (alert_tier(p) == "founder" or pstake(p) >= NEWS_MIN_UNITS):
+                    # late news: founder picks, big stakes, and every Under (an Under dies to news that lifts his
+                    # minutes, e.g. a limit coming off after an injury, which the box scores can't see yet)
+                    if p["log"].get("desc") and (alert_tier(p) == "founder" or pstake(p) >= NEWS_MIN_UNITS
+                                                 or p["log"].get("side") == "Under"):
                         nw = da.news(p)   # late news: a live Google search for scratches / minutes limits
                         if nw:
                             p["da"]["news"] = nw

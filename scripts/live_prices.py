@@ -86,7 +86,40 @@ def prices(ev, it):
     return out
 
 
-def embed(it, now_px, now, final=False):
+def moved(ev, it):
+    """The line's moved off our number at every bookie: (new main point, {bookie: price on our side there}, fair price
+    at OUR line read off the new one (bet_log._shifted) or None), else None. Dec 2026: the Morant Under 28.5 panel
+    just said "No prices right now" while the market had gone to 30.5, which is the most useful thing to tell members."""
+    import picks
+    if not it.get("desc") or it.get("point") is None:
+        return None
+    mk, pts = it["mk"].replace("_alternate", ""), {}
+    for bk in ev.get("bookmakers") or []:
+        if bk.get("key") == "betfair_ex_au":
+            continue
+        for m in bk.get("markets") or []:
+            if m.get("key") != mk:   # main market only: that's where the line sits now
+                continue
+            for o in m.get("outcomes") or []:
+                if (o.get("description") or "") == it["desc"] and o.get("name") == it["side"] and o.get("point") is not None:
+                    pts.setdefault(float(o["point"]), {})[picks.SHORT.get(bk["key"], bk.get("title") or bk["key"])] = o["price"]
+    if not pts:
+        return None
+    p2 = max(pts, key=lambda p: len(pts[p]))   # the line most bookies are on
+    if abs(p2 - float(it["point"])) < 1e-9:
+        return None
+    fair = None
+    try:
+        import bet_log
+        sk = "basketball" if any(x in it["mk"] for x in ("points", "rebounds", "assists", "threes", "blocks", "steals")) else ""
+        prob, _ = bet_log._shifted(ev, {"mk": mk, "desc": it["desc"], "side": it["side"], "point": it["point"], "sport_key": sk})
+        fair = round(1 / prob, 2) if prob else None
+    except Exception:
+        pass
+    return p2, pts[p2], fair
+
+
+def embed(it, now_px, now, final=False, mv=None):
     alerted, fair = float(it["price"]), it.get("fair")
     rows = sorted(now_px.items(), key=lambda x: -x[1][0])
     best = rows[0][1][0] if rows else None
@@ -98,11 +131,25 @@ def embed(it, now_px, now, final=False):
         mark = " 💰" if fair and px > float(fair) else ""
         lines.append(f"{star}{bk} ${px:.2f}{star}{move}{mark}")
     gone = [bk for bk in it["seen"] if bk not in now_px]
-    if gone:
+    if gone and not (mv and not rows):   # a moved line isn't a pulled market
         lines.append(f"-# Pulled / suspended: {', '.join(gone[:6])}")
-    if not rows:
+    if not rows and mv:
+        p2, bks, mfair = mv
+        pt = float(it["point"])
+        worse = (p2 > pt) if it["side"] == "Under" else (p2 < pt)   # Under: line going up = market expects more
+        for bk, px in sorted(bks.items(), key=lambda x: -x[1])[:MAX_BOOKS]:
+            lines.append(f"{bk} {it['side']} {p2:g} ${px:.2f}")
+        if mfair:
+            lines.append(f"Fair price on our {it['side']} {pt:g} now about ${mfair:.2f} (read off the new line)")
+    elif not rows:
         lines.append("Market's off at every bookie right now (suspended or pulled).")
-    if best is None:
+    if best is None and mv:
+        p2, _, mfair = mv
+        if worse:
+            head, colour = f"📉 Line moved against us · now {it['side']} {p2:g} (we're on {float(it['point']):g})", RED
+        else:
+            head, colour = f"📈 Line moved our way · now {it['side']} {p2:g} (we're on {float(it['point']):g})", GREEN
+    elif best is None:
         head, colour = "⚠️ No prices right now", GREY
     elif fair and best > float(fair):
         head, colour = f"✅ Still value · best ${best:.2f} vs fair ${float(fair):.2f}", GREEN
@@ -164,7 +211,28 @@ def main():
         px = prices(ev, it) if ev else {}
         if final and not px:
             px = {k: (v, None) for k, v in it["seen"].items()}   # lock on the last prices we saw
-        emb = embed(it, px, now, final)
+        mv = None
+        if ev and not px:
+            try:
+                mv = moved(ev, it)
+            except Exception as e:
+                print(f"::notice::live prices: line-move check failed for {it.get('sel')}: {e}")
+        if final and not px and not mv and it.get("mv"):
+            mv = tuple(it["mv"])   # lock on the last moved line we saw
+        if mv:
+            it["mv"] = list(mv)
+            against = (mv[0] > float(it["point"])) if it["side"] == "Under" else (mv[0] < float(it["point"]))
+            if against and not final and not it.get("mv_warned"):   # one heads-up to Jayden's phone per bet
+                try:
+                    import value_alerts as va
+                    if va.TOPIC and va._push(va.TOPIC, f"📉 Line moved against · {it.get('sel', '')}",
+                                             [f"Market's now {it['side']} {mv[0]:g}, we tipped {float(it['point']):g} @ ${float(it['price']):.2f}."]
+                                             + ([f"Fair on our line ~${mv[2]:.2f} now."] if mv[2] else [])
+                                             + ["Don't chase it at the old number."], priority=3):
+                        it["mv_warned"] = True
+                except Exception as e:
+                    print(f"::notice::live prices: line-move push failed: {e}")
+        emb = embed(it, px, now, final, mv)
         h = hashlib.sha1(json.dumps([emb["description"], emb["title"]], sort_keys=True).encode()).hexdigest()[:10]
         stale = now - _parse(it.get("t") or it["at"]) >= timedelta(minutes=15)   # keep "Updated" fresh even when nothing moved
         if h != it.get("h") or final or stale:
