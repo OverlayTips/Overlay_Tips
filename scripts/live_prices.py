@@ -111,7 +111,8 @@ def moved(ev, it):
     fair = None
     try:
         import bet_log
-        sk = "basketball" if any(x in it["mk"] for x in ("points", "rebounds", "assists", "threes", "blocks", "steals")) else ""
+        sk = it.get("sk") or ("americanfootball_nfl" if any(x in it["mk"] for x in ("_yds", "receptions", "pass_", "rush_"))
+                              else "basketball" if any(x in it["mk"] for x in ("points", "rebounds", "assists", "threes", "blocks", "steals")) else "")
         prob, _ = bet_log._shifted(ev, {"mk": mk, "desc": it["desc"], "side": it["side"], "point": it["point"], "sport_key": sk})
         fair = round(1 / prob, 2) if prob else None
     except Exception:

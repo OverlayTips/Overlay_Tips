@@ -110,8 +110,10 @@ def writeup(it):
             f"in the new role.")
     cb = it.get("comeback")   # back from a stint out, minutes still below where they were (hot.comeback)
     if cb:
-        add(f"He's only {cb['g']} game{'s' if cb['g'] > 1 else ''} back from {cb['out']} days out and playing about "
-            f"{_num(round(cb['now']))} minutes, down from {_num(round(cb['pre']))} before, so his minutes should climb"
+        wd = "minutes" if cb.get("what", "min") == "min" else "touches"
+        add(f"He's only {cb['g']} game{'s' if cb['g'] > 1 else ''} back from {cb['out']} days out and "
+            + (f"playing about {_num(round(cb['now']))} minutes" if wd == "minutes" else f"getting about {_num(round(cb['now']))} touches")
+            + f", down from {_num(round(cb['pre']))} before, so his workload should climb"
             + (", a real worry for the Under." if under else "."))
         score += 2 * sgn
 
@@ -318,8 +320,7 @@ def prop_item(o, stats, sport_key, ctx=None):
     names = [x.strip() for x in str(o.get("game", "")).replace(" @ ", " v ").split(" v ")]
     abbrs = [teams.get(n) for n in names]
     gs, moved = hot.team_games(p, [g for g in p.get("g", []) if g[3] > 0], *(abbrs + [None, None])[:2], sport_key)
-    if not nfl:
-        gs = hot.clean_games(gs)   # drop games he left hurt (they're unders that won't repeat)
+    gs = hot.clean_games(gs, sport_key, p.get("pos"))   # drop games he left hurt (they're unders that won't repeat)
     if len(gs) < 3:
         return None
     under = side == "Under"
@@ -340,7 +341,7 @@ def prop_item(o, stats, sport_key, ctx=None):
         it["moved"] = moved
     if role:
         it["role"] = role
-    cb = None if nfl else hot.comeback(gs)
+    cb = hot.comeback(gs, sport_key, p.get("pos"))
     if cb:
         it["comeback"] = cb
     if nfl:

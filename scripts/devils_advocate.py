@@ -96,9 +96,9 @@ def _prop(v, side, pts):
     cb = v.get("comeback")
     if cb:
         pts.append((3 if not over else 1, f"Only {cb['g']} game{'s' if cb['g'] > 1 else ''} back from {cb['out']} days out, "
-                                          f"on {cb['now']:.0f} min vs {cb['pre']:.0f} before. "
-                                          + ("His minutes are about to go up, bad news for an Under" if not over
-                                             else "Could still be on a minutes limit")))
+                                          f"on {cb['now']:.0f} {cb.get('what', 'min')} vs {cb['pre']:.0f} before. "
+                                          + ("His workload's about to go up, bad news for an Under" if not over
+                                             else "Could still be on a limited workload")))
     proj, mean = v.get("proj") or {}, v.get("mean")
     if mean is not None and pt is not None and ((over and mean < pt) or (not over and mean > pt)):
         pts.append((2, f"Our own minutes x rate projection has him at {mean} for tonight, {'under' if over else 'over'} the {pt}"))

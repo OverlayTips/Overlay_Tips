@@ -171,52 +171,72 @@ def team_games(p, gs, h, a, sport="basketball_nba"):
     return gs, None
 
 
-GAP_DAYS = 10           # a gap this long between two of his games = he was out (injury, illness, suspension)
-EXIT_SHARE = 0.8        # last game before a gap on under 80% of his minutes before it = he got hurt in it
-RAMP_GAMES = 5          # games back from a stint out before his minutes count as normal again
-RAMP_SHORT = 0.9        # ...or sooner, once he's back to 90%+ of his minutes from before
+# Injury exits and comebacks. Basketball reads minutes; NFL logs have no minutes or snaps, so it reads workload:
+# pass attempts + carries for QBs, carries + targets for everyone else. NFL plays weekly (a bye is a 14-day gap),
+# so it needs a 20+ day gap (2+ games missed) to call it a stint out.
+LOAD = {   # sport: (gap days, exit share, ramp games, back-to-normal share, word)
+    "basketball": (10, 0.8, 5, 0.9, "min"),
+    "americanfootball_nfl": (20, 0.6, 2, 0.85, "touches"),
+}
+
+
+def _cfg(sport):
+    return LOAD["americanfootball_nfl"] if sport == "americanfootball_nfl" else LOAD["basketball"]
+
+
+def _load_fn(sport, pos=None):
+    """Per-game workload: minutes (basketball) or NFL usage (QB: pass attempts + carries; else carries + targets)."""
+    if sport != "americanfootball_nfl":
+        return lambda g: g[3]
+    if pos == "QB":
+        return lambda g: (g[7] or 0) + (g[10] or 0)
+    return lambda g: (g[10] or 0) + (g[13] or 0)
 
 
 def _days(a, b):
     return (datetime.fromisoformat(a[0][:10]) - datetime.fromisoformat(b[0][:10])).days
 
 
-def clean_games(gs):
-    """His games (newest first) minus any he left hurt: the last game before a GAP_DAYS+ absence when he played
-    under EXIT_SHARE of his usual minutes. Those are unders for a reason that won't repeat (Dec 2026: Ja Morant's
+def clean_games(gs, sport="basketball_nba", pos=None):
+    """His games (newest first) minus any he left hurt: the last game before a long absence when his workload was
+    well under what it was before it. Those are unders for a reason that won't repeat (Dec 2026: Ja Morant's
     23-minute hamstring exit counted as an Under 28.5 PRA 'hit', and helped alert the Under at a price the
     market then moved two points away from)."""
     if len(gs) < 4:
         return gs
+    gap_days, share = _cfg(sport)[:2]
+    ld = _load_fn(sport, pos)
     out = []
     for i, g in enumerate(gs):
         newer = gs[i - 1] if i > 0 else None
-        if newer and _days(newer, g) >= GAP_DAYS:
-            older = sorted(x[3] for x in gs[i + 1:i + 11]) or sorted(x[3] for x in gs[:20])
-            if len(older) >= 3 and g[3] < EXIT_SHARE * older[len(older) // 2]:   # vs his minutes before it
+        if newer and _days(newer, g) >= gap_days:
+            older = sorted(ld(x) for x in gs[i + 1:i + 11])
+            if len(older) >= 3 and ld(g) < share * older[len(older) // 2]:   # vs his workload before it
                 continue
         out.append(g)
     return out
 
 
-def comeback(gs, now=None):
-    """He's back from a GAP_DAYS+ stint out and his minutes haven't caught up yet:
-    {"g": games back, "out": days missed, "pre": usual minutes before, "now": avg minutes since} or None.
-    Used to pass Unders (his form since coming back is on a minutes limit that's being lifted, so the
-    'under' record is built on games the market knows won't repeat) and as a devil's advocate point."""
+def comeback(gs, sport="basketball_nba", pos=None):
+    """He's back from a stint out and his workload hasn't caught up yet:
+    {"g": games back, "out": days missed, "pre": usual workload before, "now": avg since, "what": "min"|"touches"}
+    or None. Used to pass Unders (his form since coming back is on a limit that's being lifted, so the 'under'
+    record is built on games the market knows won't repeat) and as a devil's advocate point."""
     if len(gs) < 2:
         return None
-    for i in range(min(RAMP_GAMES, len(gs) - 1)):
+    gap_days, _, ramp, short, what = _cfg(sport)
+    ld = _load_fn(sport, pos)
+    for i in range(min(ramp, len(gs) - 1)):
         gap = _days(gs[i], gs[i + 1])
-        if gap < GAP_DAYS:
+        if gap < gap_days:
             continue
-        before = [g[3] for g in gs[i + 1:i + 11]]
-        pre = sorted(before)[len(before) // 2]
-        back = [g[3] for g in gs[:i + 1]]
+        before = sorted(ld(g) for g in gs[i + 1:i + 11])
+        pre = before[len(before) // 2]
+        back = [ld(g) for g in gs[:i + 1]]
         now_m = sum(back) / len(back)
-        if now_m >= RAMP_SHORT * pre and i + 1 >= 2:
-            return None   # already back to his usual minutes
-        return {"g": i + 1, "out": gap, "pre": round(pre, 1), "now": round(now_m, 1)}
+        if pre <= 0 or (now_m >= short * pre and i + 1 >= 2):
+            return None   # already back to his usual workload
+        return {"g": i + 1, "out": gap, "pre": round(pre, 1), "now": round(now_m, 1), "what": what}
     return None
 
 
@@ -466,8 +486,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
             if not p:
                 continue
             gs, moved = team_games(p, [g for g in p.get("g", []) if g[3] > 0], h, a, sport)
-            if not nfl:
-                gs = clean_games(gs)
+            gs = clean_games(gs, sport, p.get("pos"))
             if len(gs) < (4 if sport == "americanfootball_nfl" else MIN_GAMES) or (now.date() - datetime.fromisoformat(gs[0][0]).date()).days > 45:
                 continue   # not enough games, or nothing recent (injured / last season)
             label, f = ST[mk]
@@ -553,7 +572,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                 item["moved"] = moved
             if role:
                 item["role"] = role
-            cb = None if nfl else comeback(gs)
+            cb = comeback(gs, sport, p.get("pos"))
             if cb:
                 item["comeback"] = cb
             if nfl:   # NFL context for the write-up: workload trend, what the defence allows his position, game script
@@ -670,14 +689,13 @@ def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich
         if not p:
             continue
         gs, moved = team_games(p, [g for g in p.get("g", []) if g[3] > 0], h, a, sport)
-        if sport != "americanfootball_nfl":
-            gs = clean_games(gs)
+        gs = clean_games(gs, sport, p.get("pos"))
         if len(gs) < (4 if sport == "americanfootball_nfl" else MIN_GAMES) or (now.date() - datetime.fromisoformat(gs[0][0]).date()).days > 45:
             continue
-        cb = comeback(gs) if sport != "americanfootball_nfl" else None
-        if cb:   # back from a stint out on reduced minutes: the under record is built on a limit that's lifting
+        cb = comeback(gs, sport, p.get("pos"))
+        if cb:   # back from a stint out on a reduced workload: the under record is built on a limit that's lifting
             print(f"cold: pass {desc} Under {pt:g} {mk}: {cb['g']} games back from {cb['out']} days out, "
-                  f"{cb['now']:g} min vs {cb['pre']:g} before")
+                  f"{cb['now']:g} {cb['what']} vs {cb['pre']:g} before")
             continue
         label, f = ST[mk]
         l10, role = role_window(gs, sport)

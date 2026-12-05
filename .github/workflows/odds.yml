@@ -48,6 +48,8 @@ jobs:
           mkdir -p alerts-state lineups-data
           git fetch -q --depth=1 origin alerts-state && git show FETCH_HEAD:state.json > alerts-state/state.json || echo "no injury data"
           git fetch -q --depth=1 origin lineups-data && git show FETCH_HEAD:lineups.json > lineups-data/lineups.json || echo "no lineups data"
+          # NFL designations + inactives (nfl_alerts.py): a change re-pulls NFL props straight away
+          git fetch -q --depth=1 origin nfl-alerts-state && git show FETCH_HEAD:nfl_state.json > alerts-state/nfl_state.json || echo "no NFL injury data"
 
       - uses: actions/setup-python@v5
         if: env.RUN == 'true'

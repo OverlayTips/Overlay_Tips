@@ -149,7 +149,7 @@ def refine(p, form=None, ladder=False):
     v = p.get("src_item") or {}
     cb = v.get("comeback")
     if lg.get("side") == "Under" and cb:   # Dec 2026: Morant Under 28.5 PRA, 3 games back from a month out
-        return f"Under while he's {cb['g']} games back from {cb['out']} days out ({cb['now']:g} min vs {cb['pre']:g} before)"
+        return f"Under while he's {cb['g']} games back from {cb['out']} days out ({cb['now']:g} {cb.get('what', 'min')} vs {cb['pre']:g} before)"
     if lg.get("side") == "Under" and len(form or []) >= 2 and (form[1] or 0) < UNDER_MIN_GAMES:
         return f"Under on only {form[1]} games of form (needs {UNDER_MIN_GAMES})"
     if lg.get("side") == "Over" and v.get("msrc") not in SHARP_SRC and v.get("mkt") and p.get("price"):

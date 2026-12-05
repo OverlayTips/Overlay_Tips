@@ -76,6 +76,24 @@ def props_every(start):
     return max(PROPS_EVERY, PROPS_FAR_EVERY) if left > PROPS_FAR else PROPS_EVERY
 
 
+NFL_INJ_REFRESH = timedelta(hours=36)   # NFL designations land ~2 days out, inactives ~90 min before kick-off
+NFL_STATE = os.environ.get("NFL_STATE", "alerts-state/nfl_state.json")   # nfl_alerts.py's state (nfl-alerts-state branch)
+
+
+def nfl_injury_sig():
+    """Fingerprint of the NFL injury designations + game-day actives/inactives (nfl_alerts.py keeps them as
+    {designation id: [game status, active]}), so a change re-pulls the NFL props straight away."""
+    try:
+        with open(NFL_STATE) as f:
+            d = (json.load(f) or {}).get("d") or {}
+        return hashlib.sha1(json.dumps(sorted(d.items())).encode()).hexdigest()[:12] if d else None
+    except FileNotFoundError:
+        return None
+    except Exception as e:
+        print("NFL injury fingerprint failed:", type(e).__name__, e)
+        return None
+
+
 def injury_sig():
     """Fingerprint of the NBA injury report + confirmed lineups, so a change re-pulls tonight's NBA props
     straight away (that's exactly when the bookies' prices go stale)."""
@@ -338,6 +356,10 @@ def main():
     inj_changed = bool(inj_sig and (prev.get("props") or {}).get("inj_sig") not in (None, inj_sig))
     if inj_changed:
         print("NBA injury report / lineups changed: re-pulling NBA props for games in the next 12h")
+    nfl_sig = nfl_injury_sig()
+    nfl_changed = bool(nfl_sig and (prev.get("props") or {}).get("nfl_inj_sig") not in (None, nfl_sig))
+    if nfl_changed:
+        print("NFL injury designations / inactives changed: re-pulling NFL props for games in the next 36h")
     for ev in events:
         sk = ev["sport_key"]
         if sk.startswith("rugbyleague_") and sk not in PROP_MARKETS:   # league comps beyond the NRL (e.g. the World Cup): try scorers
@@ -351,7 +373,8 @@ def main():
                 props[ev["id"]] = old_props[ev["id"]]
             continue
         last = fetched.get(ev["id"])
-        news = inj_changed and sk == "basketball_nba" and start - NOW <= INJ_REFRESH
+        news = (inj_changed and sk == "basketball_nba" and start - NOW <= INJ_REFRESH) \
+            or (nfl_changed and sk == "americanfootball_nfl" and start - NOW <= NFL_INJ_REFRESH)
         if last and NOW - parse(last) < props_every(start) and ev["id"] in old_props and not news:
             props[ev["id"]] = old_props[ev["id"]]
             continue
@@ -611,6 +634,7 @@ def main():
             "events": sorted(props.values(), key=lambda e: e["commence_time"]),
             "fetched": fetched,
             "inj_sig": inj_sig or (prev.get("props") or {}).get("inj_sig"),
+            "nfl_inj_sig": nfl_sig or (prev.get("props") or {}).get("nfl_inj_sig"),
         },
         "history": {"updated": TS, "events": hist},
     }

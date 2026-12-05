@@ -132,7 +132,7 @@ def fair_now(ev, b):
         ps = [p for p in (two_sided(bk) for bk in ev.get("bookmakers", []) if bk["key"] != "betfair_ex_au") if p]
         if len(ps) >= 3:
             prob, src = median(ps), "mkt"
-    if prob is None and desc and pt is not None and str(b.get("sport_key") or "").startswith("basketball"):
+    if prob is None and desc and pt is not None and _shift_sd(b, float(pt)) is not None:
         prob, src = _shifted(ev, b)   # the line moved off our number: read our line's chance off the new one
     best = None
     for bk in ev.get("bookmakers", []):
@@ -145,6 +145,24 @@ def fair_now(ev, b):
 
 
 SHIFT_MAX = 4.0   # points: how far the market's line can be from ours and still give our line a closing price
+SHIFT_MAX_PCT = 0.15   # ...or this share of the line, for the big NFL yardage lines
+NFL_YDS = {"player_rush_yds": (0.45, 8.0), "player_reception_yds": (0.45, 8.0), "player_pass_yds": (0.22, 10.0)}
+NFL_COUNTS = {"player_receptions", "player_rush_attempts", "player_pass_completions", "player_pass_attempts"}
+
+
+def _shift_sd(b, line):
+    """Spread of the stat around its line, for reading our line's chance off a moved one; None = don't (TDs,
+    interceptions and other small-count markets are too lumpy for a normal curve)."""
+    sk, mk = str(b.get("sport_key") or ""), str(b.get("mk") or "").replace("_alternate", "")
+    if sk.startswith("basketball"):
+        return max(1.0, 1.2 * (max(line, 1.0) ** 0.5))
+    if sk == "americanfootball_nfl":
+        if mk in NFL_YDS:
+            k, c = NFL_YDS[mk]
+            return k * line + c if mk == "player_pass_yds" else max(c, k * line)
+        if mk in NFL_COUNTS:
+            return max(1.0, 1.1 * (max(line, 1.0) ** 0.5))
+    return None
 
 
 def _shifted(ev, b):
@@ -152,7 +170,7 @@ def _shifted(ev, b):
     (None, None). Without this, a bet whose line moved (Dec 2026: Morant Under 28.5 PRA, the market went to 30.5)
     just loses its closing price and drops out of the CLV numbers, and the bets that lost most to the close are the
     ones that vanish, so CLV looked better than it was. Normal approximation: the no-vig chance at the new line
-    gives the market's mean; sd ~ 1.2 x sqrt(line) (close to NBA box-score spreads for points / PRA / boards)."""
+    gives the market's mean; sd from _shift_sd (basketball stats, NFL yardage and counts)."""
     from statistics import NormalDist
     mk, desc, side, pt = b["mk"], b.get("desc") or "", b["side"], float(b["point"])
 
@@ -184,10 +202,10 @@ def _shifted(ev, b):
         return None, None
     ls, tag = found
     p2 = min(ls, key=lambda p: abs(p - pt))
-    if abs(p2 - pt) > SHIFT_MAX or abs(p2 - pt) < 1e-9:
+    sd = _shift_sd(b, p2)
+    if sd is None or abs(p2 - pt) > max(SHIFT_MAX, SHIFT_MAX_PCT * p2) or abs(p2 - pt) < 1e-9:
         return None, None
     q_over = min(0.99, max(0.01, ls[p2]))
-    sd = max(1.0, 1.2 * (max(p2, 1.0) ** 0.5))
     mu = p2 + sd * NormalDist().inv_cdf(q_over)   # P(X > p2) = q_over
     over_here = 1 - NormalDist(mu, sd).cdf(pt)
     prob = over_here if side == "Over" else 1 - over_here
