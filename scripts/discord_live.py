@@ -58,7 +58,10 @@ NFL_STAT = {
     "player_reception_yds": ("rec yds", lambda p: p["ryds"]),
     "player_anytime_td": ("TD", lambda p: p["td"]),
 }
-SPORTS = {"basketball_nba": STAT, "americanfootball_nfl": NFL_STAT}
+SPORTS = {"basketball_nba": STAT, "americanfootball_nfl": NFL_STAT,
+          # NBL: API-Sports box scores have no steals/blocks, so those markets aren't tracked
+          "basketball_nbl": {k: v for k, v in STAT.items() if k not in ("player_blocks", "player_steals")}}
+SYD = ZoneInfo("Australia/Sydney")
 ALL_STAT = {**STAT, **NFL_STAT}
 
 
@@ -185,6 +188,42 @@ def nfl_boxes():
     return out
 
 
+def nbl_boxes():
+    """NBL games (API-Sports, via nbl_live.snapshot: yesterday / today / tomorrow Sydney time) in the same shape as
+    an NBA box score, plus _lg, _state, _clock and _rows. Keyed nbl|Sydney date|home abbr."""
+    if not os.environ.get("APISPORTS_KEY"):
+        print("::warning::APISPORTS_KEY not set: NBL bets can't be tracked")
+        return {}
+    import nbl_live
+    out = {}
+    try:
+        snap = nbl_live.snapshot()
+    except Exception as e:
+        print(f"::warning::NBL scores: {e}")
+        return out
+    for g in snap.get("games") or []:
+        try:
+            day = datetime.fromisoformat(g["start"]).astimezone(SYD).date().isoformat()
+        except Exception:
+            continue
+        state = {"pre": "pre", "in": "live", "post": "final"}.get(g.get("state"), "pre")
+        p = g.get("period") or 0
+        clock = ("Final" if state == "final" else "Not started" if state == "pre"
+                 else g.get("clock") if g.get("clock") == "Half" else f"Q{p} {g.get('clock') or ''}".strip() if p else str(g.get("status") or "Live"))
+        box = {"_lg": "NBL", "_state": state, "_clock": clock, "date": day,
+               "home_team_score": g["home"].get("score") or 0, "visitor_team_score": g["away"].get("score") or 0}
+        rows = {}
+        for side, s in (("home_team", g["home"]), ("visitor_team", g["away"])):
+            box[side] = {"abbreviation": s["abbr"], "full_name": s["name"], "name": s["name"]}
+            for pl in s.get("players") or []:
+                rows[_nm(pl["name"])] = {"pts": pl.get("pts") or 0, "reb": pl.get("reb") or 0, "ast": pl.get("ast") or 0,
+                                         "fg3m": pl.get("fg3m") or 0, "blk": 0, "stl": 0,
+                                         "min": str(pl.get("min") or "0"), "team": s["abbr"]}
+        box["_rows"] = rows
+        out[f"nbl|{day}|{g['home']['abbr']}"] = box
+    return out
+
+
 def players(box):
     """{normalised name: player row} for both teams of one box score."""
     m = {}
@@ -256,7 +295,7 @@ def game_state(box):
 
 
 def load_bets(now):
-    """NBA and NFL player-prop alerts that started up to 6 hours ago or start in the next 30 min, one per selection.
+    """NBA, NFL and NBL player-prop alerts that started up to 6 hours ago or start in the next 30 min, one per selection.
     Returns (bets in the window, every deduped alert). A selection sent more than once counts as a founder
     pick if any of its alerts went to founders (tier "founder")."""
     if not LOG_KEY:
@@ -490,14 +529,19 @@ def one_pass(lives, bets):
     bx = boxes() if "basketball_nba" in sports else {}
     if "americanfootball_nfl" in sports:
         bx.update(nfl_boxes())
+    if "basketball_nbl" in sports:
+        bx.update(nbl_boxes())
     where = {}   # box key -> (box, {name: row})
     for k, b in bx.items():
-        where[k] = (b, b["_rows"] if b.get("_lg") == "NFL" else players(b))
+        where[k] = (b, b["_rows"] if b.get("_lg") in ("NFL", "NBL") else players(b))
     games, pending = {id(l): {} for l in lives}, False
     for b in bets:
         nm = _nm(b["desc"])
         nfl = b.get("sport_key") == "americanfootball_nfl"
-        day = ("nfl|" if nfl else "") + datetime.fromisoformat(b["start"].replace("Z", "+00:00")).astimezone(ET).date().isoformat()
+        nbl = b.get("sport_key") == "basketball_nbl"
+        st_ = datetime.fromisoformat(b["start"].replace("Z", "+00:00"))
+        day = ("nbl|" + st_.astimezone(SYD).date().isoformat()) if nbl else \
+            ("nfl|" if nfl else "") + st_.astimezone(ET).date().isoformat()
         mine = [(k, bp) for k, bp in where.items() if k.startswith(day + "|") and in_game(b, bp[0])]   # that night's game, his teams only
         hit = next(((k, bp, bp[1][nm]) for k, bp in mine if nm in bp[1]), None) \
             or next(((k, bp, r) for k, bp in mine for r in [find(nm, b["sel"], bp[1])] if r), None)
@@ -507,7 +551,7 @@ def one_pass(lives, bets):
             pending = pending or datetime.fromisoformat(b["start"].replace("Z", "+00:00")) > datetime.now(timezone.utc) - timedelta(hours=4)
             continue
         k, (box, rows), row = hit
-        state, clock = (box["_state"], box["_clock"]) if box.get("_lg") == "NFL" else game_state(box)
+        state, clock = (box["_state"], box["_clock"]) if box.get("_lg") in ("NFL", "NBL") else game_state(box)
         icon, text, res = progress(b, row, state)
         h, a = box.get("home_team") or {}, box.get("visitor_team") or {}
         g = f"{a.get('abbreviation')} @ {h.get('abbreviation')}"
@@ -533,7 +577,7 @@ def draw_games(live, games):
         h, a = box.get("home_team") or {}, box.get("visitor_team") or {}
         score = "" if state == "pre" else f" · {a.get('abbreviation')} {box.get('visitor_team_score', 0)}-{box.get('home_team_score', 0)} {h.get('abbreviation')}"
         nfl = box.get("_lg") == "NFL"
-        tag = ("nfl-" if nfl else "") + f"{str(box.get('date', ''))[:10]}-{a.get('abbreviation')}-{h.get('abbreviation')}"
+        tag = {"NFL": "nfl-", "NBL": "nbl-"}.get(box.get("_lg"), "") + f"{str(box.get('date', ''))[:10]}-{a.get('abbreviation')}-{h.get('abbreviation')}"
         note = "final" if state == "final" else "updates every minute"
         text = (f"{'🏈' if nfl else '🏀'} **{a.get('full_name', a.get('abbreviation'))} @ {h.get('full_name', h.get('abbreviation'))}** · {clock}{score}\n"
                 + "\n".join(lines) + f"\n-# {live.label} · {note} · `live:{tag}`")
@@ -546,7 +590,7 @@ def main():
     if not discord_post.enabled():
         sys.exit("DISCORD_BOT_TOKEN / DISCORD_GUILD_ID not set")
     bets, every = load_bets(datetime.now(timezone.utc))
-    print(f"{len(bets)} NBA/NFL prop alerts in the window ({sum(map(is_founder, bets))} founder picks)")
+    print(f"{len(bets)} NBA/NFL/NBL prop alerts in the window ({sum(map(is_founder, bets))} founder picks)")
     if not bets and os.environ.get("ONCE") == "1":
         return
     lives = [Live()]
