@@ -57,9 +57,12 @@ def _prop(v, side, pts):
     # 2. one bookie way out on its own = often a stale line about to move, or one that gets limited
     prices = list((v.get("prices") or {}).values())
     med = _median(prices)
+    sharp_fair = v.get("msrc") in ("pin", "fd")
     if med and v.get("price") and len(prices) >= 3:
         gap = v["price"] / med - 1
-        if gap >= 0.08:
+        if gap >= 0.08 and sharp_fair:
+            pass   # one book long against a sharp fair price is the bet itself (a slow book): get on, not a red flag
+        elif gap >= 0.08:
             pts.append((2 if gap >= 0.12 else 1, f"Only {v.get('book')} is at ${v['price']:.2f}, most books are ${med:.2f}. "
                                                   f"Lone outliers usually get pulled into line fast"))
         elif len(prices) <= 3:

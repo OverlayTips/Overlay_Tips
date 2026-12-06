@@ -126,7 +126,7 @@ def collect(log, now):
         add({"id": f"value|{_mid(o['mid'])}|{o['sid']}", "type": "value",
              "kind": "Horse" if o.get("sport") == "Racing" else "Greyhound", "date": d, "start": o["start"],
              "mid": _mid(o["mid"]), "sid": o["sid"], "venue": o.get("game"), "num": None, "no": None,
-             "name": o["pick"].split(". ", 1)[-1], "rated": o.get("fair"), "price": o.get("price"),
+             "name": o["pick"].split(". ", 1)[-1], "rated": o.get("rated") or o.get("fair"), "fair": o.get("fair"), "price": o.get("price"),
              "edge": o.get("edge_pct"), "t": now.isoformat(), **({"gem": gem} if gem else {}),
              **({"held": True} if st.get("held") else {})})
     return added

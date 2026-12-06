@@ -147,11 +147,11 @@ def embed(it, now_px, now, final=False, mv=None):
     if best is None and mv:
         p2, _, mfair = mv
         if worse:
-            head, colour = f"📉 Line moved against us · now {it['side']} {p2:g} (we're on {float(it['point']):g})", RED
+            head, colour = f"📉 Line moved against us · now {it['side']} {p2:g} (we're on {float(it['point']):g}) · don't bet the new line off this alert", RED
         else:
             head, colour = f"📈 Line moved our way · now {it['side']} {p2:g} (we're on {float(it['point']):g})", GREEN
     elif best is None:
-        head, colour = "⚠️ No prices right now", GREY
+        head, colour = "⚠️ Market's off at every bookie · don't bet until it reopens and reprices", GREY
     elif fair and best > float(fair):
         head, colour = f"✅ Still value · best ${best:.2f} vs fair ${float(fair):.2f}", GREEN
     elif fair:

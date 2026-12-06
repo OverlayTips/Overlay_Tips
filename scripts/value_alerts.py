@@ -170,6 +170,7 @@ def refine(p, form=None, ladder=False):
     return None
 
 
+RACE_MIN = float(os.environ.get("RACE_MIN", "5"))   # racing: % over the market + model blend (betfair_models.racing_value)
 MAX_PER_PUSH = 6
 MAX_SINGLE = 10**6   # no limit: every new value bet gets its own notification
 BANK_UNITS = 100     # stake suggestion = quarter Kelly on a 100-unit bank, 0.5U to 3U
@@ -252,9 +253,37 @@ def stake(edge_pct, price):
 
 
 def pstake(p):
-    """Stake for an alert: half size (min 0.5U) when the player is questionable or game-time."""
+    """Stake for an alert: half size (min 0.5U) when the player is questionable or game-time, or when it's the
+    second prop on the same side of the same game (two Unders or two Overs in one game win and lose together)."""
     u = stake(p["edge"], p["price"])
-    return max(0.5, round(u / 2 * 2) / 2) if "⚠️" in (p.get("tag") or "") else u
+    return max(0.5, round(u / 2 * 2) / 2) if "⚠️" in (p.get("tag") or "") or p.get("corr") else u
+
+
+def bar_for(p):
+    """The edge (%) this bet had to clear to alert, so the alert can give a minimum price to take."""
+    lg, v = p.get("log") or {}, p.get("src_item") or {}
+    if not lg:
+        return RACE_MIN
+    if steamed(v):
+        return min(MIN_VALUE, STEAM_MIN)
+    sk = str(lg.get("sport_key") or "")
+    bars = [MIN_VALUE]
+    if sk in SHARP_EXEMPT and str(lg.get("src") or "").replace("hot-", "") not in SHARP_SRC:
+        bars.append(EXEMPT_MIN)
+    if sk == "americanfootball_nfl":
+        bars.append(NFL_MIN)
+    if not lg.get("desc"):
+        bars.append(GAME_MIN)
+    elif lg.get("side") == "Under":
+        bars.append(UNDER_EDGE)
+    return max(bars)
+
+
+def min_price(p):
+    """Lowest price still worth taking: the fair price x (1 + the bar). The alert's edge is measured against
+    that same fair price, so fair = price / (1 + edge)."""
+    fair = p["price"] / (1 + p["edge"] / 100)
+    return fair * (1 + bar_for(p) / 100)
 
 
 def tip(iso):
@@ -396,6 +425,9 @@ def same_bet(p):
     return f"bet|{_nm(lg['desc'])}|{str(lg['mk']).replace('_alternate', '')}|{lg['side']}|{float(lg['point']):g}"
 
 
+SKIPS = []   # (pick, reason) the rules turned down this run: logged so the bet log can grade the passes on CLV too
+
+
 def collect(now):
     out = []
     hot = load(os.path.join(OUT, "hot.json"), {})
@@ -436,6 +468,7 @@ def collect(now):
                             "src": "hot-" + str(v.get("msrc") or "")}})
         why_not = refine(out[-1], v.get("l10"), str(v.get("line", "")).endswith("+") or "_alternate" in str(v.get("mk")))
         if why_not:
+            SKIPS.append((out[-1], why_not))
             print(f"skipped ({why_not}): {out.pop()['sel']}")
     key = os.environ.get("ODDS_ALERTS_KEY", "").strip()
     bundle = load(os.path.join(OUT, "picks.json"), None)
@@ -478,6 +511,7 @@ def collect(now):
                                 "src": o.get("fair_src")}})
             why_not = refine(out[-1], o.get("form"), "_alternate" in str(o.get("mk")))
             if why_not:
+                SKIPS.append((out[-1], why_not))
                 print(f"skipped ({why_not}): {out.pop()['sel']}")
         for o in summ.get("racing_value") or []:   # Betfair back price over the Hub model's rated price
             if started(o.get("start", ""), now):
@@ -485,12 +519,12 @@ def collect(now):
             out.append({"tag": "", "key": f"race|{o['game']}|{o['pick']}", "edge": o["edge_pct"], "price": o["price"],
                         "start": o.get("start", ""), "text": f"{o['pick']} (Win) @ {o['price']:.2f} Betfair",
                         "sel": f"{o['pick']} (Win)", "book": "Betfair", "game": o["game"], "lg": o.get("sport", ""),
-                        "emoji": "🏇" if o.get("sport") == "Racing" else "🐕", "sub": f"rated {o['fair']:.2f}",
+                        "emoji": "🏇" if o.get("sport") == "Racing" else "🐕", "sub": f"fair {o['fair']:.2f} (model + market)" + (f", rated {o['rated']:.2f}" if o.get('rated') else ""),
                         "why": [o["why"]], "add": None, "log": None})
     return out
 
 
-ARB_MIN = float(os.environ.get("ARB_MIN", "1.0"))   # % profit needed to alert an arb
+ARB_MIN = float(os.environ.get("ARB_MIN", "2.0"))   # % profit needed to alert an arb (~1% vanishes on a thin lay market)
 BEST_ARB = None
 ARB_BOOKIE = os.environ.get("ARB_BOOKIE", "0") == "1"   # bookie v bookie arb alerts (off: Betfair back/lay only)
 
@@ -562,6 +596,15 @@ BOTD_HOUR = int(os.environ.get("BOTD_HOUR", "8"))         # Melbourne time: pick
 MEL = ZoneInfo("Australia/Melbourne")
 
 
+def repeat_note(p, state):
+    """The bet of the day / founder top-up often re-posts a bet that already alerted: say so, so nobody doubles up."""
+    old = state.get(p["key"]) or (state.get(same_bet(p)) if same_bet(p) else None)
+    if not old or not old.get("price"):
+        return ""
+    return (f"\n🔁 ALREADY ALERTED at ${old['price']:.2f}. Don't place it again"
+            + (f" (top up only if your stake isn't full: it's {p['price'] - old['price']:+.2f} better now)." if p["price"] > old["price"] else "."))
+
+
 def bet_of_day(now, state):
     """One free pick a day: the best value bet starting in the next 20 hours that its stats (props) or Betfair's
     model (game bets) back, at a sensible price. Locked once picked, logged so it's graded like every alert,
@@ -599,7 +642,7 @@ def bet_of_day(now, state):
             state["botd"] = b
             title = f"⭐ Bet of the day · {p['sel']}"
             lines = [f"{p['emoji']} {p['game']}{' (' + p['lg'] + ')' if p.get('lg') else ''} · {tip(p['start'])}",
-                     f"${p['price']:.2f} at {p['book']}"]
+                     f"${p['price']:.2f} at {p['book']} · min ${min_price(p):.2f}" + repeat_note(p, state)]
             why = pick["why"]
             try:
                 _push(TOPIC, title, lines + ([why] if why else []), click=SITE + "/#botd")
@@ -723,7 +766,8 @@ def race_morning(now, state):
                 keep += row
         if keep:
             dlines += hdr + keep
-    foot = ["", "Rated prices from Betfair's data scientists' models. Only back them if your bookie pays more than the rated price."]
+    foot = ["", "Rated prices from Betfair's data scientists' models, set before the market formed. Ratings go stale fast: "
+                "only back one at 5%+ over its rated price at live odds, and never off the rating alone."]
     if form:
         foot.append("Form notes and BACK/PASS calls: Gemini's read of a Google search, so double-check the form guide.")
     title = f"🏇 Model's top picks · {syd.strftime('%a %-d %b')}"
@@ -791,7 +835,7 @@ def founder_floor(now, state, mute):
     for _, _, p in cands[:FOUNDER_MIN - f["n"]]:
         title = f"🔒 Founder pick · +{p['edge']:.1f}% · {p['sel']}"
         lines = [f"{p['emoji']} {p['game']}{' (' + p['lg'] + ')' if p.get('lg') else ''} · {tip(p['start'])}",
-                 f"${p['price']:.2f} at {p['book']} · {pstake(p):g}U · {p['sub']}"] + \
+                 f"${p['price']:.2f} at {p['book']} · {pstake(p):g}U · {p['sub']} · min ${min_price(p):.2f}" + repeat_note(p, state)] + \
                 [w for w in (p.get("why") or [""])[0].split("\n\n") if w.strip()]
         try:
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -869,6 +913,11 @@ def main():
             continue
         p["again"] = bool(old)
         p["ck"] = ck
+        lgx = p.get("log") or {}
+        if lgx.get("desc") and lgx.get("side") in ("Over", "Under") and p.get("game") and p.get("start"):
+            gk = f"gs|{p['game']}|{p['start'][:16]}|{lgx['side']}"
+            p["gk"] = gk
+            p["corr"] = gk in state or any(q.get("gk") == gk for q in new)
         new.append(p)
     if not new:
         print("value alerts: nothing new")
@@ -883,8 +932,10 @@ def main():
             lg = f" ({p['lg']})" if p.get("lg") else ""
             sm = steam(p.get("src_item")) if steamed(p.get("src_item")) else {}
             title = ("⬆️ Better price · " if p.get("again") else "⚡ Sharp move · " if sm else "💰 ") + f"+{p['edge']:.1f}% · {p['sel']}"
+            shown = datetime.now(MEL).strftime("%-I:%M%p").lower()
             lines = [f"{p['emoji']} {p['game']}{lg} · {tip(p['start'])}",
-                     f"${p['price']:.2f} at {p['book']} · {pstake(p):g}U · {p['sub']}"
+                     f"${p['price']:.2f} at {p['book']} at {shown} · {pstake(p):g}U · {p['sub']} · min ${min_price(p):.2f}"
+                     + (" · ½ stake (same-game " + (p.get("log") or {}).get("side", "") + ")" if p.get("corr") else "")
                      + (f"\n⚡ The sharp price came in from ${sm['from']:.2f} in the last few hours"
                         + (f" and {p['book']} hasn't moved yet. Get on before it does." if sm.get("stale") else ".")
                         if sm else "")] + p.get("why", [])
@@ -979,6 +1030,8 @@ def main():
                                **({"held": True} if p.get("held") else {})}   # Gemini PASS: not posted to Discord
             if p.get("ck"):
                 state[p["ck"]] = state[p["key"]]
+            if p.get("gk") and not p.get("held"):
+                state[p["gk"]] = {"at": now.isoformat(), "edge": 0, "price": 0, "tag": ""}
         # hand every sent bet to the bet log (bet_log.py scores it on closing price + result)
         rows = [{**p["log"], "id": p["key"] + "|" + p.get("start", ""), "price": p["price"], "book": p["book"],
                  "edge": p["edge"], "stake": pstake(p), "sel": p["sel"], "game": p.get("game", ""),
@@ -997,6 +1050,17 @@ def main():
                 json.dump(old + rows, f)
         except Exception as e:
             print(f"::warning::couldn't hand alerts to the bet log: {e}")
+    try:   # what the rules turned down, for the bet log to grade on CLV (never posted, not in the record)
+        rows = [{**p["log"], "id": p["key"] + "|" + p.get("start", ""), "price": p["price"], "book": p["book"],
+                 "edge": p["edge"], "sel": p["sel"], "lg": p.get("lg", ""), "start": p.get("start", ""), "why": why[:120]}
+                for p, why in SKIPS if p.get("log") and p.get("start") and p["log"].get("ev")]
+        if rows:
+            old = load(os.path.join(OUT, "new_skips.json"), [])
+            seen_ids = {r["id"] for r in old}
+            with open(os.path.join(OUT, "new_skips.json"), "w") as f:
+                json.dump(old + [r for r in rows if r["id"] not in seen_ids], f)
+    except Exception as e:
+        print(f"::warning::couldn't log skipped bets: {e}")
     try:
         founder_floor(now, state, mute)
     except Exception as e:

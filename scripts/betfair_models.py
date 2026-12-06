@@ -10,7 +10,7 @@ Pulled at most every 30 minutes; any failure keeps the previous pull.
 update(prev, events, now) -> ({"updated", "games": {"<away>@<home>": {"lg", "start", "teams": {name: {"price", "score"}}}}}, note)
 check(o, model) -> None | {"price"?, "score": "A-B", "agree": bool, "why": str}   for an overlay from picks.py
 """
-import json, urllib.request
+import json, os, urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -122,6 +122,7 @@ def check(o, model):
 RACE_WIDGETS = {"Horse": "kash-ratings-model", "Greyhound": "iggy-joey"}
 RACE_URL = "https://betfair-data-supplier-prod.herokuapp.com/api/widgets/{}/datasets?date={}&presenter=RatingsPresenter&json=true"
 VALUE_MIN, VALUE_MAX_RATED = 10.0, 21.0   # % over the rated price to call it value; skip rated roughies
+BLEND_MIN = float(os.environ.get("RACE_MIN", "5"))   # ...and this much over the 50/50 model + market fair price
 
 
 def racing_update(prev, now):
@@ -188,6 +189,10 @@ def racing_value(ratings, racing, now, fresh_min=20, window_min=90):
         if not (0 < mins <= window_min):
             continue
         rated = {x["id"]: x for x in rr["runners"]}
+        # the market's own no-vig chance from the exchange back prices (needs most of the field priced)
+        backs = [r["back"] for r in race.get("runners") or [] if r.get("back")]
+        book = sum(1 / b for b in backs)
+        mkt_ok = len(backs) >= max(3, 0.7 * len(race.get("runners") or [])) and book > 0
         for x in race.get("runners") or []:
             m = rated.get(x["id"])
             if not m or not x.get("back") or m["rated"] > VALUE_MAX_RATED:
@@ -195,16 +200,24 @@ def racing_value(ratings, racing, now, fresh_min=20, window_min=90):
             edge = (x["back"] / m["rated"] - 1) * 100
             if edge < VALUE_MIN:
                 continue
+            # the rating alone goes stale fast (Dec 2026: the morning's top picks had all firmed 20-30% inside
+            # their rated price). Fair = half the model's chance + half the market's, and that needs +BLEND_MIN%
+            p_mkt = (1 / x["back"]) / book if mkt_ok else None
+            p_fair = 0.5 / m["rated"] + 0.5 * p_mkt if p_mkt else 1 / m["rated"]
+            bedge = (x["back"] * p_fair - 1) * 100
+            if p_mkt is None or bedge < BLEND_MIN:
+                continue
             fav = rr["runners"][0]
             out.append({"sport": rr["kind"] == "Horse" and "Racing" or "Greyhounds", "sport_key": "racing_" + rr["kind"].lower(),
                         "game": f"{race['venue']} {race['name'].split(' ')[0]}", "start": race["start"], "market": "Win",
                         "pick": f"{(str(x.get('no')) + '. ') if x.get('no') else ''}{m['name']}", "price": x["back"], "book": "Betfair",
                         "mid": race["id"], "sid": x["id"],
-                        "fair": m["rated"], "edge_pct": round(edge, 1), "fair_src": "betfair-model",
+                        "fair": round(1 / p_fair, 2), "rated": m["rated"], "edge_pct": round(bedge, 1), "fair_src": "betfair-blend",
                         "why": (f"Betfair's {'thoroughbred' if rr['kind'] == 'Horse' else 'greyhound'} model rates {m['name']} at "
-                                f"${m['rated']:.2f}; the exchange is offering ${x['back']:.2f} to back ({edge:.0f}% over). "
+                                f"${m['rated']:.2f}; the exchange is offering ${x['back']:.2f} to back ({edge:.0f}% over the rating). "
+                                f"Blended with the market's own price, fair is ${1 / p_fair:.2f}, so it's {bedge:.0f}% over that. "
                                 + (f"The model's top pick is {fav['name']} (${fav['rated']:.2f})." if fav["id"] != x["id"] else "It's the model's top pick in the race.")
-                                + " Check your bookie's price is at least the rated price before betting.")})
+                                + f" Only take ${1 / p_fair * (1 + BLEND_MIN / 100):.2f} or better.")})
     out.sort(key=lambda o: -o["edge_pct"])
     return out[:10]
 

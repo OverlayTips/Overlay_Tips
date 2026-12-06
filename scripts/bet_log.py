@@ -28,6 +28,8 @@ import picks
 OUT = os.environ.get("OUT", "odds-data")
 LOG = os.path.join(OUT, "bet_log.json")
 NEW = os.path.join(OUT, "new_alerts.json")
+NEW_SKIPS = os.path.join(OUT, "new_skips.json")   # bets value_alerts.py's rules turned down: graded on CLV only
+SKIP_KEEP = timedelta(days=30)
 KEY = os.environ.get("ODDS_ALERTS_KEY", "").strip()
 MEL = ZoneInfo("Australia/Melbourne")
 KEEP = timedelta(days=180)
@@ -391,6 +393,26 @@ def clv_splits(bets):
     return out
 
 
+def skip_reason(why):
+    """'Under under 5.5% edge' / '20h out on 4.1% (...)' -> a stable rule name for grouping."""
+    w = str(why or "")
+    for key, name in (("early lines", "Early-line bar"), ("Under under", "Under edge bar"), ("drifting away", "Sharp drifting away"),
+                      ("games back from", "Injury comeback"), ("games of form", "Under sample size"),
+                      ("model-priced Over", "Model-priced Over"), ("main-line Over", "Main-line Over bar"),
+                      ("combo prop", "Combo prop bar"), ("game market", "Game market bar"), ("NFL", "NFL rules")):
+        if key in w:
+            return name
+    return "Other"
+
+
+def skip_splits(skips):
+    groups = {}
+    for b in skips:
+        if b.get("closed") and b.get("clv") is not None:
+            groups.setdefault(skip_reason(b.get("why")), []).append(b)
+    return [{"name": k, **summarise(v)} for k, v in sorted(groups.items(), key=lambda x: -len(x[1]))]
+
+
 def report(log, now):
     bets = log["bets"]
     wk = [b for b in bets if _parse(b["t"]) > now - timedelta(days=7)]
@@ -407,6 +429,9 @@ def report(log, now):
     sp = clv_splits(bets)
     if sp:
         lines += ["", "CLV by timing / type:"] + [line(x["name"], x) for x in sp]
+    sk = skip_splits(log.get("skips") or [])
+    if sk:   # a rule whose passes keep beating the close is costing us bets: loosen it
+        lines += ["", "Passed by the rules (CLV if we'd bet them):"] + [line(x["name"], x) for x in sk]
     dev = devil_split(bets)
     if dev:   # devil's advocate: do picks it argued hard against actually do worse?
         lines += ["", "By devil's advocate case against:"] + [line(d["name"], d) for d in dev]
@@ -554,6 +579,36 @@ def main():
         if best:
             b["close_price"] = best
 
+    # 2b. skipped bets (the rules' passes): same closing-price check, so we can see whether each rule is worth it
+    skips = [b for b in log.get("skips", []) if _parse(b["start"]) > now - SKIP_KEEP]
+    try:
+        with open(NEW_SKIPS) as f:
+            newsk = json.load(f)
+    except Exception:
+        newsk = []
+    sk_ids = {b["id"] for b in skips} | have
+    for a in newsk:
+        if a.get("ev") and a.get("mk") and a.get("side") and a["id"] not in sk_ids:
+            skips.append({**a, "t": now.isoformat(), "close": None, "clv": None})
+            sk_ids.add(a["id"])
+    if os.path.exists(NEW_SKIPS):
+        os.remove(NEW_SKIPS)
+    for b in skips:
+        if b.get("closed"):
+            continue
+        if _parse(b["start"]) <= now:
+            b["closed"] = True
+            if b.get("clv") is not None and (b.get("close_t") is None
+                                             or _parse(b["start"]) - _parse(b["close_t"]) > CLOSE_MAX_AGE):
+                b["clv"] = None   # not a real close
+            continue
+        ev = evs.get(("p" if b.get("desc") else "g", b["ev"]))
+        if ev:
+            fair, src, _ = fair_now(ev, b)
+            if fair:
+                b["close"], b["close_src"], b["clv"] = fair, src, round((b["price"] / fair - 1) * 100, 2)
+                b["close_t"] = ev.get("fetched") or now.isoformat()
+
     # 3. results
     stats = data.get("stats") or {}
     need = sorted({b["sport_key"] for b in bets if not b.get("desc") and b.get("result") is None and b.get("sport_key")
@@ -605,7 +660,7 @@ def main():
 
     log = {"bets": bets, "muted": mutes, "muted_mk": mk_mutes, "report_day": log.get("report_day"), "discord_day": log.get("discord_day"),
            "weekly_day": log.get("weekly_day"), "league_day": log.get("league_day"), "tease": log.get("tease") or {},
-           "volume_day": log.get("volume_day")}
+           "volume_day": log.get("volume_day"), "skips": skips}
 
     # 5. daily report
     local = now.astimezone(MEL)
