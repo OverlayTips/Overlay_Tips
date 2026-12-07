@@ -296,7 +296,7 @@ def game_state(box):
 
 def load_bets(now):
     """NBA, NFL and NBL player-prop alerts that started up to 6 hours ago or start in the next 30 min, one per selection.
-    Returns (bets in the window, every deduped alert). A selection sent more than once counts as a founder
+    Returns (bets in the window, every deduped posted alert, every held one). A selection sent more than once counts as a founder
     pick if any of its alerts went to founders (tier "founder")."""
     if not LOG_KEY:
         sys.exit("ODDS_ALERTS_KEY not set")
@@ -310,7 +310,8 @@ def load_bets(now):
     except Exception:
         botd = set()
     seen, every = {}, []
-    for b in sorted(log.get("bets", []), key=lambda b: -(b.get("edge") or 0)):
+    # posted alerts first, so a selection that was held (Gemini PASS) once and posted later tracks as the posted one
+    for b in sorted(log.get("bets", []), key=lambda b: (b.get("tier") == "held", -(b.get("edge") or 0))):
         if str(b.get("mk") or "").endswith("_alternate"):   # alt lines (3+ threes) track like the main market
             b = dict(b, mk=b["mk"][:-len("_alternate")])
         if b.get("mk") not in SPORTS.get(b.get("sport_key"), ()) or not b.get("desc"):
@@ -336,13 +337,22 @@ def load_bets(now):
         if (b.get("sel"), str(b.get("start"))[:16]) in botd:
             b["botd"] = True
         every.append(b)
+    # held = Gemini PASS, never posted to Discord: kept in `out` (flagged) only so their game cards / tally lines
+    # from before this fix get cleaned up; no channel tracks them
+    for b in every:
+        b["held"] = b.get("tier") == "held" and not b.get("botd")
     out = [b for b in every if now - timedelta(hours=6) <= datetime.fromisoformat(b["start"].replace("Z", "+00:00")) <= now + timedelta(minutes=30)]
-    return out, every
+    return out, [b for b in every if not b["held"]], [b for b in every if b["held"]]
+
+
+def posted(b):
+    """#live-tracker: every alert that actually went out (not the held Gemini PASSes)."""
+    return not b.get("held")
 
 
 def is_founder(b):
     """Founders' channel: their picks plus the bet of the day."""
-    return b.get("tier") == "founder" or bool(b.get("botd"))
+    return not b.get("held") and (b.get("tier") == "founder" or bool(b.get("botd")))
 
 
 def name(b):
@@ -374,7 +384,8 @@ def progress(b, row, state):
 
 class Live:
     def __init__(self, channel=CHANNEL, pick=None, label="Live tracker"):
-        self.channel, self.pick, self.label = channel, pick or (lambda b: True), label
+        self.channel, self.pick, self.label = channel, pick or posted, label
+        self.held = set()   # held (never posted) selections: any tally line for them is dropped
         self.day_sels = {}   # Melbourne day -> {selection: stake} for every bet this channel tracks that day ("bets left")
         self.cid = discord_post._channel(channel)
         if not self.cid:
@@ -407,7 +418,8 @@ class Live:
         if extra:
             print(f"#{channel}: cleaned up {len(extra)} duplicate/pin-notice messages")
 
-    def set_bets(self, every):
+    def set_bets(self, every, held=()):
+        self.held = {b["sel"] for b in held} - {b["sel"] for b in every}
         self.day_sels = {}
         for b in every:
             if self.pick(b):
@@ -453,6 +465,8 @@ class Live:
             self._write(day, key, None, {}, [0, 0, 0, 0.0, 0.0], [], "new day")
 
     def _write(self, day, key, old, rows, carry, folded, why):
+        for s in [s for s in rows if s in self.held]:   # held bet tracked before the fix: take it off the tally
+            rows.pop(s)
         while True:   # a big day: fold the oldest lines into one "earlier" line so the totals stay right
             text = self._tally_text(day, key, rows, carry, folded)
             olds = [k for k, (r, t) in rows.items() if re.search(r"u @ [\d.]+ → `", t)]
@@ -534,7 +548,7 @@ def one_pass(lives, bets):
     where = {}   # box key -> (box, {name: row})
     for k, b in bx.items():
         where[k] = (b, b["_rows"] if b.get("_lg") in ("NFL", "NBL") else players(b))
-    games, pending = {id(l): {} for l in lives}, False
+    games, pending, tags = {id(l): {} for l in lives}, False, set()
     for b in bets:
         nm = _nm(b["desc"])
         nfl = b.get("sport_key") == "americanfootball_nfl"
@@ -551,6 +565,7 @@ def one_pass(lives, bets):
             pending = pending or datetime.fromisoformat(b["start"].replace("Z", "+00:00")) > datetime.now(timezone.utc) - timedelta(hours=4)
             continue
         k, (box, rows), row = hit
+        tags.add(tag_of(box))
         state, clock = (box["_state"], box["_clock"]) if box.get("_lg") in ("NFL", "NBL") else game_state(box)
         icon, text, res = progress(b, row, state)
         h, a = box.get("home_team") or {}, box.get("visitor_team") or {}
@@ -569,7 +584,20 @@ def one_pass(lives, bets):
               + ", ".join(f"{g[0].get('visitor_team', {}).get('abbreviation')}@{g[0].get('home_team', {}).get('abbreviation')} {g[1]} {g[2]}" for g in gs.values()))
         live.refresh(datetime.now(MEL).date())
         draw_games(live, gs)
+        for t in tags - {tag_of(g[0]) for g in gs.values()}:   # a game card left with only held bets on it
+            if t in live.msgs:
+                try:
+                    discord_post._call("DELETE", f"/channels/{live.cid}/messages/{live.msgs[t][0]}")
+                    live.msgs.pop(t)
+                    print(f"#{live.channel}: removed {t} (no posted bets)")
+                except Exception as e:
+                    print(f"::notice::#{live.channel}: couldn't remove {t}: {e}")
     return pending
+
+
+def tag_of(box):
+    a, h = box.get("visitor_team") or {}, box.get("home_team") or {}
+    return {"NFL": "nfl-", "NBL": "nbl-"}.get(box.get("_lg"), "") + f"{str(box.get('date', ''))[:10]}-{a.get('abbreviation')}-{h.get('abbreviation')}"
 
 
 def draw_games(live, games):
@@ -577,7 +605,7 @@ def draw_games(live, games):
         h, a = box.get("home_team") or {}, box.get("visitor_team") or {}
         score = "" if state == "pre" else f" · {a.get('abbreviation')} {box.get('visitor_team_score', 0)}-{box.get('home_team_score', 0)} {h.get('abbreviation')}"
         nfl = box.get("_lg") == "NFL"
-        tag = {"NFL": "nfl-", "NBL": "nbl-"}.get(box.get("_lg"), "") + f"{str(box.get('date', ''))[:10]}-{a.get('abbreviation')}-{h.get('abbreviation')}"
+        tag = tag_of(box)
         note = "final" if state == "final" else "updates every minute"
         text = (f"{'🏈' if nfl else '🏀'} **{a.get('full_name', a.get('abbreviation'))} @ {h.get('full_name', h.get('abbreviation'))}** · {clock}{score}\n"
                 + "\n".join(lines) + f"\n-# {live.label} · {note} · `live:{tag}`")
@@ -589,8 +617,9 @@ def main():
         sys.exit("NBA_STATS_KEY not set")
     if not discord_post.enabled():
         sys.exit("DISCORD_BOT_TOKEN / DISCORD_GUILD_ID not set")
-    bets, every = load_bets(datetime.now(timezone.utc))
-    print(f"{len(bets)} NBA/NFL/NBL prop alerts in the window ({sum(map(is_founder, bets))} founder picks)")
+    bets, every, held = load_bets(datetime.now(timezone.utc))
+    print(f"{len(bets)} NBA/NFL/NBL prop alerts in the window ({sum(map(is_founder, bets))} founder picks, "
+          f"{sum(b['held'] for b in bets)} held/not posted)")
     if not bets and os.environ.get("ONCE") == "1":
         return
     lives = [Live()]
@@ -599,15 +628,15 @@ def main():
     except LookupError as e:
         print(f"::warning::{e}")
     for l in lives:
-        l.set_bets(every)
+        l.set_bets(every, held)
     end = time.time() + float(os.environ.get("MINUTES", "28")) * 60
     n = 0
     while True:
         if n and n % 5 == 0:   # every 5 min: newly sent alerts and games tipping off later in the run
             refresh_log()
-            bets, every = load_bets(datetime.now(timezone.utc))
+            bets, every, held = load_bets(datetime.now(timezone.utc))
             for l in lives:
-                l.set_bets(every)
+                l.set_bets(every, held)
         n += 1
         pending = False
         if not bets:
