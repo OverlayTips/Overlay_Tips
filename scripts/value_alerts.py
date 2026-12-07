@@ -840,11 +840,17 @@ def founder_floor(now, state, mute):
         try:
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import discord_post
-            if not discord_post.send("founder-picks", title, lines, p.get("add") or SITE + "/odds.html"):
+            msg = discord_post.send("founder-picks", title, lines, p.get("add") or SITE + "/odds.html")
+            if not msg:
                 continue
         except Exception as e:
             print(f"::warning::founder top-up post failed: {e}")
             continue
+        try:   # live prices panel on the top-up too (Dec 2026: these went out with no panel)
+            import live_prices
+            live_prices.add(p, [msg] if isinstance(msg, dict) else [])
+        except Exception as e:
+            print(f"::warning::live prices (founder top-up): {e}")
         f["n"] += 1
         f["keys"].append(p["key"])
         rows.append({**p["log"], "id": p["key"] + "|" + p["start"], "price": p["price"], "book": p["book"], "edge": p["edge"],
