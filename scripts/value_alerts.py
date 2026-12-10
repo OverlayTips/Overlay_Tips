@@ -157,7 +157,10 @@ def refine(p, form=None, ladder=False):
         return f"Under while he's {cb['g']} games back from {cb['out']} days out ({cb['now']:g} {cb.get('what', 'min')} vs {cb['pre']:g} before)"
     if lg.get("side") == "Under" and len(form or []) >= 2 and (form[1] or 0) < UNDER_MIN_GAMES:
         return f"Under on only {form[1]} games of form (needs {UNDER_MIN_GAMES})"
-    if lg.get("side") == "Over" and v.get("msrc") not in SHARP_SRC and v.get("mkt") and p.get("price"):
+    # Sharp-exempt leagues (NBL) never get a Pinnacle/FanDuel line, so their model price IS the market-led
+    # fair price and this gate just double-charges them vs the EXEMPT_MIN bar they already clear. Skip it for them.
+    if lg.get("side") == "Over" and str(lg.get("sport_key") or "") not in SHARP_EXEMPT \
+            and v.get("msrc") not in SHARP_SRC and v.get("mkt") and p.get("price"):
         mkt_edge = (p["price"] * v["mkt"] - 1) * 100
         if mkt_edge < MODEL_OVER_MKT:
             return f"model-priced Over only {mkt_edge:+.1f}% vs market (needs {MODEL_OVER_MKT:g}%)"
