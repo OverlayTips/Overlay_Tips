@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: write   # lets a run that hits its time limit mid-game start the next one (cron often skips)
 
 concurrency:
   group: discord-live
@@ -40,6 +41,7 @@ jobs:
           ODDS_ALERTS_KEY: ${{ secrets.ODDS_ALERTS_KEY }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
           MINUTES: "340"
           PYTHONUNBUFFERED: "1"
           ONCE: ${{ inputs.once && '1' || '0' }}

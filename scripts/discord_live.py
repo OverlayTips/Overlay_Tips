@@ -612,6 +612,25 @@ def draw_games(live, games):
         live.upsert(tag, text[:1990])
 
 
+def handoff():
+    """Start a fresh run of this workflow (workflow_dispatch) so tracking carries on past this run's time limit."""
+    token, repo = os.environ.get("GITHUB_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+    if not token or not repo:
+        print("::warning::games still live at the time limit, but no GITHUB_TOKEN to start the next run")
+        return
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/actions/workflows/discord-live.yml/dispatches",
+        data=json.dumps({"ref": os.environ.get("GITHUB_REF_NAME") or "main", "inputs": {"once": False}}).encode(),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=20).close()
+        print("Games still live at the time limit: started the next run")
+    except Exception as e:
+        print(f"::warning::handoff to the next run failed: {e}")
+
+
 def main():
     if not KEY:
         sys.exit("NBA_STATS_KEY not set")
@@ -653,7 +672,13 @@ def main():
                 pending = True
         # Stay alive through game hours even with nothing live yet: GitHub's cron often skips runs, so a run that
         # quit early left games that tipped off later untracked. Stop once nothing is live and game hours are over.
-        if os.environ.get("ONCE") == "1" or time.time() + 60 > end:
+        if os.environ.get("ONCE") == "1":
+            break
+        if time.time() + 60 > end:
+            # Out of time with a game still in play: GitHub's cron often skips the next slot (11 Dec: MIN@SAC froze at
+            # Q4 1:58 for hours), so start the next run ourselves before stopping.
+            if pending:
+                handoff()
             break
         if not pending and datetime.now(MEL).hour >= 19:
             break
