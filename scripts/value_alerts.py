@@ -19,7 +19,7 @@ MEMBER_TOPIC = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("NTFY_MEMBER_TOPIC",
 SYD = ZoneInfo("Australia/Sydney")
 SITE = "https://overlay.tips"
 FOOT = "Overlay Tips | 18+ Gamble responsibly"
-MIN_VALUE = 4.0      # % edge needed to alert
+MIN_VALUE = 3.0      # % edge needed to alert
 # Sports bets only alert when the price beats a SHARP line (Pinnacle, else FanDuel, margin off) by MIN_VALUE+.
 # Hot stats picks are rated on the sharp edge, not our form model's (the model can only make a pick smaller).
 # Racing is exempt: it's rated against Betfair's Hub model, there's no Pinnacle/FanDuel line. SHARP_ONLY=0 turns it off.
@@ -49,21 +49,21 @@ def backed(form):
 
 # Tighter bars for the markets the bet log showed leaking (first week: game H2H 8-23, Nations League 0-9,
 # Pts + Reb 5-9, main-line Overs 17-18 while Unders and ladders made the money)
-GAME_MIN = float(os.environ.get("GAME_MIN", "6.0"))     # game markets: Pinnacle-priced only, this much edge
-COMBO_MIN = float(os.environ.get("COMBO_MIN", "6.0"))   # Pts + Reb / Pts + Ast props
+GAME_MIN = float(os.environ.get("GAME_MIN", "5.0"))     # game markets: Pinnacle-priced only, this much edge
+COMBO_MIN = float(os.environ.get("COMBO_MIN", "4.5"))   # Pts + Reb / Pts + Ast props
 OVER_FORM = float(os.environ.get("OVER_FORM", "0.7"))   # main-line Overs: this hit rate over his last 15...
-OVER_MIN = float(os.environ.get("OVER_MIN", "6.0"))     # ...or this much edge
+OVER_MIN = float(os.environ.get("OVER_MIN", "4.5"))     # ...or this much edge
 COMBO = {"player_points_rebounds", "player_points_assists"}
 # NFL props (Nov 2026 bet log: 41-51, -25u on +3.8% "CLV"). The CLV there was mostly the alert's own edge
 # against an Aussie-consensus fair that never moved, so it proved nothing. Yardage ladders (0-4 rush yds,
 # 4-9 rec yds) and passing TDs did most of the damage. NFL now needs a Pinnacle fair price and a bigger edge.
-NFL_MIN = float(os.environ.get("NFL_MIN", "6.0"))
+NFL_MIN = float(os.environ.get("NFL_MIN", "5.0"))
 NFL_BLOCK = {"player_pass_tds", "player_rush_yds", "player_reception_yds"}   # blocked as ladders (N+)
 NFL_BLOCK_ALL = {"player_pass_tds"}                                          # blocked on every line
 # Overs priced only by our form model (no Pinnacle/FanDuel line) overrated by ~5-6 pts in the 18-30 Nov verdict
 # review (158 spots, 51% hit vs 57% rated). They now need this much edge against the market's no-vig price too.
 # In that review: market edge 5%+ went 25-11 (+18% ROI), under 5% about -8%.
-MODEL_OVER_MKT = float(os.environ.get("MODEL_OVER_MKT", "5.0"))
+MODEL_OVER_MKT = float(os.environ.get("MODEL_OVER_MKT", "3.5"))
 SHARP_SRC = {"pin", "fd"}
 
 
@@ -76,9 +76,9 @@ DRIFT_PCT = float(os.environ.get("DRIFT_PCT", "3"))      # sharp price drifting 
 # Early lines: Pinnacle's props open on low limits and move a lot, so far out it needs a bigger edge,
 # unless FanDuel agrees or the sharp line is already moving our way
 EARLY_HOURS = float(os.environ.get("EARLY_HOURS", "12"))
-EARLY_MIN = float(os.environ.get("EARLY_MIN", "6"))
+EARLY_MIN = float(os.environ.get("EARLY_MIN", "4.5"))
 # Unders: late news (limits lifted, teammates out, a starting spot) mostly pushes numbers up, so Unders bleed CLV
-UNDER_EDGE = float(os.environ.get("UNDER_EDGE", "5.5"))
+UNDER_EDGE = float(os.environ.get("UNDER_EDGE", "4.5"))
 
 
 def steam(x):
@@ -797,7 +797,7 @@ LOOSE = False   # set only while the founder top-up gathers candidates
 LOOSE_MIN = float(os.environ.get("FOUNDER_LOOSE_MIN", "2"))          # top-up: min % value v the Aussie market
 LOOSE_SHARP_MIN = float(os.environ.get("FOUNDER_LOOSE_SHARP", "-3"))  # top-up: skip if this far below the sharp line
 FOUNDER_MIN = int(os.environ.get("FOUNDER_MIN", "2"))            # founders get at least this many props a day
-FOUNDER_FLOOR_HOUR = int(os.environ.get("FOUNDER_FLOOR_HOUR", "10"))   # Melbourne: top up from 10am if short
+FOUNDER_FLOOR_HOUR = int(os.environ.get("FOUNDER_FLOOR_HOUR", "7"))   # Melbourne: top up from 10am if short
 
 
 def founder_day(state, now):
