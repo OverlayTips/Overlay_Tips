@@ -37,6 +37,18 @@ jobs:
             else
               echo "$(TZ=Australia/Melbourne date +%H:%M) overnight, skipping this tick"
             fi
+            # Watchdog: keep the Discord live tracker running 4am-7pm Melbourne. Its own cron skipped every run
+            # on 12-13 Dec (15h gap), so if no tracker run is queued or running, start one.
+            if [ $h -ge 4 ] && [ $h -lt 19 ]; then
+              active=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/workflows/discord-live.yml/runs?per_page=5" \
+                | python3 -c "import json,sys; print(sum(r['status'] in ('queued','in_progress','waiting','pending','requested') for r in json.load(sys.stdin)['workflow_runs']))" || echo "?")
+              if [ "$active" = "0" ]; then
+                curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/${{ github.repository }}/actions/workflows/discord-live.yml/dispatches" \
+                  -d '{"ref":"main"}' && echo "::notice::live tracker wasn't running, started it" || echo "::warning::live tracker dispatch failed"
+              fi
+            fi
             n=$(( n + 1 ))
             sleep 300
           done

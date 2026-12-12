@@ -432,12 +432,20 @@ def collect(now):
     out = []
     hot = load(os.path.join(OUT, "hot.json"), {})
     teams = team_map(hot)
-    for v in hot.get("value") or []:
-        if (v.get("value") or 0) < floor(v) or started(v.get("start", ""), now) or not backed(v.get("l10")) \
+    pool = hot.get("value") or []
+    if LOOSE:   # founder top-up: any hot prop with Aussie-market value, not just the ones that beat the alert floor
+        seen = {(v.get("player"), v.get("stat"), v.get("point")) for v in pool}
+        pool = pool + [v for v in hot.get("items") or [] if (v.get("player"), v.get("stat"), v.get("point")) not in seen]
+    for v in pool:
+        if (v.get("value") or 0) < (LOOSE_MIN if LOOSE else floor(v)) or started(v.get("start", ""), now) or not backed(v.get("l10")) \
                 or (v.get("price") or 0) > MAX_PRICE:
             continue
         edge = v["value"]
-        if SHARP_ONLY and v.get("sk") in SHARP_EXEMPT and v.get("msrc") not in SHARP_SRC:
+        if LOOSE:
+            # no sharp line needed, but don't top up with a bet Pinnacle/FanDuel clearly price against
+            if v.get("msrc") in SHARP_SRC and v.get("mkt") and (v["price"] * v["mkt"] - 1) * 100 < LOOSE_SHARP_MIN:
+                continue
+        elif SHARP_ONLY and v.get("sk") in SHARP_EXEMPT and v.get("msrc") not in SHARP_SRC:
             if edge < EXEMPT_MIN:
                 print(f"skipped (no sharp line, {edge:+.1f}% under {EXEMPT_MIN:g}%): {v['player']} {v['line']} {v['stat']}")
                 continue
@@ -785,6 +793,9 @@ def race_morning(now, state):
     print(f"racing morning push: {len(tops['items'])} picks")
 
 
+LOOSE = False   # set only while the founder top-up gathers candidates
+LOOSE_MIN = float(os.environ.get("FOUNDER_LOOSE_MIN", "2"))          # top-up: min % value v the Aussie market
+LOOSE_SHARP_MIN = float(os.environ.get("FOUNDER_LOOSE_SHARP", "-3"))  # top-up: skip if this far below the sharp line
 FOUNDER_MIN = int(os.environ.get("FOUNDER_MIN", "2"))            # founders get at least this many props a day
 FOUNDER_FLOOR_HOUR = int(os.environ.get("FOUNDER_FLOOR_HOUR", "10"))   # Melbourne: top up from 10am if short
 
@@ -808,7 +819,13 @@ def founder_floor(now, state, mute):
     if f["n"] >= FOUNDER_MIN or now.astimezone(MEL).hour < FOUNDER_FLOOR_HOUR:
         return
     cands = []
-    for p in collect(now):
+    global LOOSE
+    LOOSE = True   # the floor exists for days the strict filters find nothing, so it can't reuse them (13 Dec: 0/2 all morning)
+    try:
+        pool = collect(now)
+    finally:
+        LOOSE = False
+    for p in pool:
         lg = p.get("log") or {}
         if not lg.get("desc") or p.get("emoji") in ("🏇", "🐕") or not p.get("start") or not (1.5 <= p["price"] <= 3.5):
             continue
