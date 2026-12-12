@@ -40,3 +40,8 @@ jobs:
             n=$(( n + 1 ))
             sleep 300
           done
+          # Hand over: queue the next ticker so the feed never depends on GitHub's cron (it skipped 12 Dec, 7h gap).
+          # The concurrency group holds it until this run ends, and keeps only one queued.
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/dispatches" \
+            -d '{"ref":"main"}' && echo "next ticker queued" || echo "::warning::could not queue next ticker"
