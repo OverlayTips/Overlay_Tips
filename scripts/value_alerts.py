@@ -145,6 +145,33 @@ def clv_rules(p):
     return None
 
 
+NEWS_FRESH_H = float(os.environ.get("NEWS_FRESH_H", "3"))      # news picks only within 3h of the player first showing Out
+NEWS_ALERT_MIN = float(os.environ.get("NEWS_ALERT_MIN", "8"))
+NEWS_SEEN = {}   # {player ruled out: when we first saw him Out}, kept in alerted.json["news_seen"]
+
+
+def news_track(state, now):
+    """Remember when each NBA player first showed up Out, so news picks only fire while the news is fresh.
+    The first run ever stamps everyone already out as old news, so a deploy doesn't fire a backlog."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import injuries
+        outs = set(injuries.Availability().out_names)
+    except Exception as e:
+        print(f"::warning::news tracker: {e}")
+        return
+    ns = state.get("news_seen")
+    seen = {n: t for n, t in ((ns or {}).get("seen") or {}).items() if n in outs}
+    for n in outs:
+        if n not in seen:
+            seen[n] = "2000-01-01T00:00:00+00:00" if ns is None else now.isoformat()
+            if ns is not None:
+                print(f"news: {n} newly Out")
+    state["news_seen"] = {"at": now.isoformat(), "seen": seen}
+    NEWS_SEEN.clear()
+    NEWS_SEEN.update(seen)
+
+
 LINEUP_GATE = os.environ.get("LINEUP_GATE", "1") != "0"
 _AVAIL = []
 
@@ -173,6 +200,11 @@ def refine(p, form=None, ladder=False):
     lg = p.get("log") or {}
     if not lg:
         return None   # racing
+    if lg.get("src") == "news":   # timing is the edge: no early hold, lineup wait or sharp line needed
+        sm = steam(p.get("src_item") or {})
+        if (sm.get("pct") or 0) <= -DRIFT_PCT:
+            return f"news pick but the line's drifting away ({sm['pct']:+.1f}%)"
+        return None if p["edge"] >= NEWS_ALERT_MIN else f"news pick under {NEWS_ALERT_MIN:g}%"
     why = clv_rules(p)
     if why:
         return why
@@ -317,6 +349,8 @@ def bucket_mult(p):
         m *= 1.2
     if steamed(v):
         m *= 1.25
+    if lg.get("src") == "news":   # new and unproven: smaller stakes until the record says otherwise
+        m *= 0.6
     return m
 
 
@@ -493,6 +527,36 @@ def collect(now):
     out = []
     hot = load(os.path.join(OUT, "hot.json"), {})
     teams = team_map(hot)
+    for v in hot.get("news") or []:   # news edge: teammate just ruled out, books not caught up (hot.py)
+        n = v.get("news") or {}
+        first = NEWS_SEEN.get(n.get("n"))
+        try:
+            age = (now - datetime.fromisoformat(first)).total_seconds() / 3600 if first else 99
+        except Exception:
+            age = 99
+        if age > NEWS_FRESH_H or started(v.get("start", ""), now) or (v.get("price") or 0) > MAX_PRICE:
+            continue
+        if v.get("msrc") in SHARP_SRC:   # a sharp line exists now: the normal path judges it
+            continue
+        side = "Over"
+        last = n["n"].split()[-1]
+        add = SITE + "/tracker.html?" + urllib.parse.urlencode({
+            "add": 1, "lg": v.get("lg") or "NBA", "player": v["player"], "stat": v["stat"], "side": side,
+            "line": v.get("point", ""), "odds": v["price"], "book": v["book"]})
+        out.append({"tag": " 📰" + tag(v), "key": f"hot|{v['player']}|{v['stat']}|{v.get('point')}|{side}",
+                    "edge": n["value"], "price": v["price"], "start": v.get("start", ""),
+                    "text": f"{with_team(v['player'], teams)} 📰{tag(v)} {v['line']} {v['stat']} @ {v['price']:.2f} {v['book']}",
+                    "sel": f"{with_team(v['player'], teams)}{tag(v)} {v['line']} {v['stat']}", "book": v["book"],
+                    "game": v.get("game", ""), "lg": v.get("lg", ""), "emoji": emoji(v.get("sk"), v.get("lg")),
+                    "sub": f"📰 News: {n['n']} out ({age * 60:.0f} min ago). {n['avg']} without him v {n['with']} with, "
+                           f"over {n['g']} games. Fair {1 / n['prob']:.2f}, get on before the books move",
+                    "why": [f"📰 {last} was just ruled out. {v['player'].split()[-1]} averages {n['avg']} without him "
+                            f"({n['with']} with), and the line hasn't moved yet"] + analysis(v, side),
+                    "add": add, "src_item": v, "news": n,
+                    "log": {"ev": v.get("ev"), "mk": v.get("mk"), "desc": v.get("desc") or v["player"], "side": side,
+                            "point": v.get("point"), "sport_key": v.get("sk"), "fair": round(1 / n["prob"], 3),
+                            "src": "news"}})
+        print(f"news edge: {out[-1]['sel']} +{n['value']:.1f}% ({n['n']} out {age * 60:.0f} min ago)")
     pool = hot.get("value") or []
     if LOOSE:   # founder top-up: any hot prop with Aussie-market value, not just the ones that beat the alert floor
         seen = {(v.get("player"), v.get("stat"), v.get("point")) for v in pool}
@@ -977,6 +1041,7 @@ def main():
         race_morning(now, state)
     except Exception as e:
         print(f"::warning::racing morning push failed: {e}")
+    news_track(state, now)
     new, seen = [], set()
     for p in sorted(collect(now), key=lambda x: (not steamed(x.get("src_item")), -x["edge"])):   # sharp moves first: they go stale fastest
         # the same bet can come from two sources (Hot stats value + the odds overlays) under different names

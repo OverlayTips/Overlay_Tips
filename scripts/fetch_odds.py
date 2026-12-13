@@ -538,7 +538,7 @@ def main():
             hj["cold"] += hf["cold"]
             print(f"hot stats NFL: {len(hf['items'])} props, {len(hf['value'])} value")
         if avail:   # drop Out/Doubtful players, flag Questionable / not starting
-            for lst in ("items", "value", "cold"):
+            for lst in ("items", "value", "cold", "news"):
                 keep = []
                 for it in hj.get(lst) or []:
                     if it.get("lg") in ("NBL", "NFL"):   # this injury feed is NBA only (NFL is checked below)
@@ -566,7 +566,7 @@ def main():
             print("sharp moves (hot) failed:", type(e).__name__, e)
         try:   # tipster-style write-up per prop, built only from the numbers above (writeup.py)
             import writeup
-            for lst in ("items", "value", "cold"):
+            for lst in ("items", "value", "cold", "news"):
                 for it in hj.get(lst) or []:
                     it["why"] = writeup.writeup(it)
         except Exception as e:
@@ -574,6 +574,7 @@ def main():
         with open(os.path.join(OUT, "hot.json"), "w") as f:
             json.dump(hj, f, separators=(",", ":"))
         print(f"hot stats: {len(hj['items'])} props")
+        print(f"news edge: {len(hj.get('news') or [])} props ({', '.join(n['player'] + ' (' + n['news']['n'] + ' out)' for n in hj.get('news') or [])})")
         try:
             import sgm
             sgms = sgm.build(legs)

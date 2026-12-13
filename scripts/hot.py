@@ -279,6 +279,13 @@ def role_window(gs, sport="basketball_nba"):
 
 WO_MIN_MINS, WO_MIN_GAMES = 20, 3   # teammate counts if he averages 20+ min over 3+ games this season
 WO_PRIOR = 6                        # pseudo-games pulling the "without him" hit rate toward normal form
+# News edge: a big-minutes teammate just ruled out and the books haven't moved yet. The normal blend trusts the
+# market 75-85%, which is exactly what's stale in that window, so news picks weigh the without-him form 50/50.
+NEWS_W = float(os.environ.get("NEWS_W", "0.5"))
+NEWS_MIN = float(os.environ.get("NEWS_MIN", "8"))      # % expected return needed
+NEWS_CAP = float(os.environ.get("NEWS_CAP", "35"))     # above this it's more likely a bad price than news
+NEWS_BUMP = 0.12                                       # his without-him average must be 12%+ above his with-him one
+NEWS_LIMIT = 10
 
 
 def _absentees(players, out):
@@ -362,7 +369,7 @@ def _spreads(games, teams):
 
 def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None, games=(), avail=None, back=()):
     players, by, teams = stats.get("players", {}), stats.get("by", {}), stats.get("teams", {})
-    cands, vcands, legs, ccands = [], [], [], []
+    cands, vcands, legs, ccands, ncands = [], [], [], [], []
     nfl = sport == "americanfootball_nfl"
     ST = NFL_STAT if nfl else STAT
     dcache = {}
@@ -612,6 +619,15 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                 vok = VALUE_MIN <= item["value"] <= VALUE_CAP and len(ps) >= VALUE_BOOKS
             if (vok and price <= VALUE_MAX_PRICE and price <= med * 1.25) and (key not in vtop or item["value"] > vtop[key]["value"]):
                 vtop[key] = item
+            # news edge (NBA): teammate out tonight, a real usage bump without him, and no Pinnacle line to say the
+            # market's already caught up. value_alerts checks the injury is fresh before it alerts.
+            if wo and sport == "basketball_nba" and src != "pin" and price <= VALUE_MAX_PRICE \
+                    and wo["avg"] >= wo["with"] * (1 + NEWS_BUMP) and wo["avg"] - wo["with"] >= 1.0 and len(ps) >= 2:
+                pn = NEWS_W * p_form + (1 - NEWS_W) * p_mkt
+                ev_n = (pn * price - 1) * 100
+                if NEWS_MIN <= ev_n <= NEWS_CAP and price <= med * 1.25:
+                    ncands.append({**item, "news": {"n": wo["n"], "prob": round(pn, 3), "value": round(ev_n, 1),
+                                                    "avg": wo["avg"], "with": wo["with"], "g": wo["g"]}})
         cands += top.values()
         vcands += vtop.values()
         def enrich(item, p, gs, mk, f, opp, desc, ev=ev, h=h, a=a):   # same context as the Hot stats cards, for the write-up
@@ -668,7 +684,16 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
         cold.append(c)
         if len(cold) >= LIMIT:
             break
-    return {"updated": ts, "items": out, "value": value, "cold": cold, "_legs": legs}
+    ncands.sort(key=lambda x: -x["news"]["value"])
+    news, seen = [], set()
+    for c in ncands:   # one per player, best edge
+        if c["player"] in seen:
+            continue
+        seen.add(c["player"])
+        news.append(c)
+        if len(news) >= NEWS_LIMIT:
+            break
+    return {"updated": ts, "items": out, "value": value, "cold": cold, "news": news, "_legs": legs}
 
 
 COLD_MAX_PRICE = 3.0
