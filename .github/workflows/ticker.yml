@@ -53,6 +53,18 @@ jobs:
                 fi
               fi
             done
+            # Stuck-run check: a lineups run can be "in progress" but not writing. If lineups.json hasn't changed in
+            # 30 min during NBA hours, start a fresh run (its concurrency group cancels the stuck one).
+            if [ $h -ge 6 ] && [ $h -lt 16 ]; then
+              age=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${{ github.repository }}/commits/lineups-data" \
+                | python3 -c "import json,sys,datetime as d; c=json.load(sys.stdin)['commit']['committer']['date']; print(int((d.datetime.now(d.timezone.utc)-d.datetime.fromisoformat(c.replace('Z','+00:00'))).total_seconds()//60))" || echo 0)
+              if [ "$age" -gt 30 ]; then
+                curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/${{ github.repository }}/actions/workflows/nba-alerts.yml/dispatches" \
+                  -d '{"ref":"main"}' && echo "::notice::lineups $age min old, restarted NBA alerts" || echo "::warning::NBA alerts restart failed"
+              fi
+            fi
             n=$(( n + 1 ))
             sleep 300
           done
