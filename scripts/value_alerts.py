@@ -71,13 +71,15 @@ SHARP_SRC = {"pin", "fd"}
 # ---- CLV rules (Dec 2026) ----
 # Sharp move: Pinnacle/FanDuel's fair price on our side shortened STEAM_PCT%+ in the last few hours at the same line,
 # and the Aussie bookie hasn't followed. That's the most reliable CLV there is, so it alerts on a smaller edge.
-STEAM_PCT = float(os.environ.get("STEAM_PCT", "3"))
-STEAM_MIN = float(os.environ.get("STEAM_MIN", "3"))
+STEAM_PCT = float(os.environ.get("STEAM_PCT", "2"))
+STEAM_MIN = float(os.environ.get("STEAM_MIN", "2.5"))
 DRIFT_PCT = float(os.environ.get("DRIFT_PCT", "3"))      # sharp price drifting AWAY from our side this much: skip
 # Early lines: Pinnacle's props open on low limits and move a lot, so far out it needs a bigger edge,
 # unless FanDuel agrees or the sharp line is already moving our way
 EARLY_HOURS = float(os.environ.get("EARLY_HOURS", "12"))
 EARLY_MIN = float(os.environ.get("EARLY_MIN", "6"))
+EARLY_HOLD = os.environ.get("EARLY_HOLD", "1") != "0"
+OVERS_PIN_ONLY = os.environ.get("OVERS_PIN_ONLY", "1") != "0"
 # Unders: late news (limits lifted, teammates out, a starting spot) mostly pushes numbers up, so Unders bleed CLV
 UNDER_EDGE = float(os.environ.get("UNDER_EDGE", "4.5"))
 
@@ -120,12 +122,50 @@ def clv_rules(p):
         hrs = (datetime.fromisoformat(p["start"].replace("Z", "+00:00")) - datetime.now(timezone.utc)).total_seconds() / 3600
     except Exception:
         hrs = 0
-    if hrs > EARLY_HOURS and p["edge"] < EARLY_MIN:
-        e2 = second_sharp(p)
-        if e2 is None or e2 < MIN_VALUE:
-            return (f"{hrs:.0f}h out on {p['edge']:.1f}% (early lines need {EARLY_MIN:g}%, "
-                    + ("or FanDuel agreeing)" if e2 is None else f"FanDuel only {e2:+.1f}%)"))
+    # Record: bets 12h+ out broke even (ROI -0.1%) v +5-8% inside 12h. Hold them; the pick comes back each run and
+    # alerts once it's inside EARLY_HOURS if the edge is still there. EARLY_HOLD=0 goes back to the 6% early bar.
+    if hrs > EARLY_HOURS:
+        if EARLY_HOLD:
+            return f"held till inside {EARLY_HOURS:g}h ({hrs:.0f}h out, early bets break even)"
+        if p["edge"] < EARLY_MIN:
+            e2 = second_sharp(p)
+            if e2 is None or e2 < MIN_VALUE:
+                return (f"{hrs:.0f}h out on {p['edge']:.1f}% (early lines need {EARLY_MIN:g}%, "
+                        + ("or FanDuel agreeing)" if e2 is None else f"FanDuel only {e2:+.1f}%)"))
+    # NBA props wait for the team's confirmed starting lineup (most bad props are a minutes/role surprise).
+    # Fails open: no lineup feed, or a feed older than 3h, and the gate is skipped. LINEUP_GATE=0 turns it off.
+    if LINEUP_GATE and lg.get("desc") and lg.get("sport_key") == "basketball_nba" and v.get("team"):
+        av = availability()
+        if av is not None and v["team"] not in av.confirmed:
+            return f"waiting for {v['team']}'s confirmed lineup"
+    # Record: FanDuel-priced bets -5.4% ROI, Overs the weakest side: an Over needs Pinnacle's line
+    if OVERS_PIN_ONLY and lg.get("desc") and lg.get("side") == "Over" \
+            and str(lg.get("src") or "").replace("hot-", "") == "fd":
+        return "Over priced off FanDuel only (Overs need Pinnacle)"
     return None
+
+
+LINEUP_GATE = os.environ.get("LINEUP_GATE", "1") != "0"
+_AVAIL = []
+
+
+def availability():
+    """Today's NBA lineups (injuries.Availability) if the feed is fresh, else None (gate skipped)."""
+    if not _AVAIL:
+        av = None
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import injuries
+            a = injuries.Availability()
+            upd = datetime.fromisoformat(str(a.updated).replace("Z", "+00:00")) if a.updated else None
+            if a.ok and upd and (datetime.now(timezone.utc) - upd).total_seconds() < 3 * 3600:
+                av = a
+            else:
+                print(f"lineup gate off: NBA lineup feed {'stale (' + str(a.updated) + ')' if a.updated else 'missing'}")
+        except Exception as e:
+            print(f"::warning::lineup gate off: {e}")
+        _AVAIL.append(av)
+    return _AVAIL[0]
 
 
 def refine(p, form=None, ladder=False):
@@ -256,8 +296,28 @@ def stake(edge_pct, price):
 def pstake(p):
     """Stake for an alert: half size (min 0.5U) when the player is questionable or game-time, or when it's the
     second prop on the same side of the same game (two Unders or two Overs in one game win and lose together)."""
-    u = stake(p["edge"], p["price"])
+    u = stake(p["edge"], p["price"]) * bucket_mult(p)
+    u = max(0.5, min(3.0, round(u * 2) / 2))
     return max(0.5, round(u / 2 * 2) / 2) if "⚠️" in (p.get("tag") or "") or p.get("corr") else u
+
+
+# Record to 13 Dec (912 bets): Unders beat the close 81% (CLV +4.2%), Overs 48% (+0.4%); Pinnacle-priced 75% (+3.4%);
+# sharp move alerts 91% (+3.9%). Stakes lean into what's proven. STAKE_BUCKETS=0 turns it off.
+STAKE_BUCKETS = os.environ.get("STAKE_BUCKETS", "1") != "0"
+
+
+def bucket_mult(p):
+    lg, v = p.get("log") or {}, p.get("src_item") or {}
+    if not STAKE_BUCKETS or not lg:
+        return 1.0
+    m = 1.0
+    if lg.get("desc"):
+        m *= 1.25 if lg.get("side") == "Under" else 0.75
+    if str(lg.get("src") or "").replace("hot-", "") == "pin":
+        m *= 1.2
+    if steamed(v):
+        m *= 1.25
+    return m
 
 
 def bar_for(p):

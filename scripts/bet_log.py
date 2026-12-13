@@ -375,6 +375,23 @@ def lead_hours(b):
         return None
 
 
+def calibration(rows):
+    """Is the model's chance right? Settled bets bucketed by the model's fair chance (1 / fair), with the average
+    chance it gave, the price's implied chance and the actual hit rate. Model above actual = overconfident."""
+    bands = [(0, .45), (.45, .55), (.55, .65), (.65, .75), (.75, 1.01)]
+    out = []
+    for lo, hi in bands:
+        bs = [b for b in rows if b.get("result") in ("win", "loss") and (b.get("fair") or 0) > 1
+              and lo <= 1 / b["fair"] < hi]
+        if not bs:
+            continue
+        out.append({"name": f"{lo * 100:.0f}-{min(hi, 1) * 100:.0f}%", "n": len(bs),
+                    "model": round(100 * sum(1 / b["fair"] for b in bs) / len(bs), 1),
+                    "implied": round(100 * sum(1 / b["price"] for b in bs if b.get("price")) / len(bs), 1),
+                    "actual": round(100 * sum(b["result"] == "win" for b in bs) / len(bs), 1)})
+    return out
+
+
 def clv_splits(bets):
     """Where the CLV actually comes from: how long before the start we alerted, sharp-move alerts vs the rest,
     Overs vs Unders. Tells you when to alert (and when not to)."""
@@ -511,7 +528,8 @@ def write_public(log, now):
            "clv_days": clv_days,
            "members": members,     # Daily card
            "founders": founders,   # Founding members
-           "recent": [{k: b.get(k) for k in keep} for b in reversed(done[-60:])]}
+           "recent": [{k: b.get(k) for k in keep} for b in reversed(done[-60:])],
+           "calibration": calibration(done)}   # model chance v how often it actually landed
     with open(os.path.join(OUT, "record.json"), "w") as f:
         json.dump(out, f, separators=(",", ":"))
 
