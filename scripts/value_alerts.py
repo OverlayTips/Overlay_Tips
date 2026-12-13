@@ -34,6 +34,7 @@ REALERT_PRICE = 0.05   # same pick alerts again only when the price is up this m
 MAX_PRICE = float(os.environ.get("MAX_PRICE", "2.0"))   # sports bets over this price never alert (racing exempt)
 DISCORD = SITE + "/discord.html"
 NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "2"))   # late news check (Google search via Gemini): founder picks + alerts staked this big
+GEMINI_HOLD_PROPS = os.environ.get("GEMINI_HOLD_PROPS", "0") == "1"   # Gemini PASS on a prop: hold it (1) or just flag it (0)
 GEMINI_PER_DAY = int(os.environ.get("GEMINI_PER_DAY", "200"))   # Gemini calls a day from the alerts (free tier cap is per day)
 MIN_FORM = float(os.environ.get("MIN_FORM", "0.6"))   # player props: he must have landed this side in 60%+ of his last 15
 MIN_FORM_GAMES = 3
@@ -52,7 +53,7 @@ def backed(form):
 GAME_MIN = float(os.environ.get("GAME_MIN", "5.0"))     # game markets: Pinnacle-priced only, this much edge
 COMBO_MIN = float(os.environ.get("COMBO_MIN", "4.5"))   # Pts + Reb / Pts + Ast props
 OVER_FORM = float(os.environ.get("OVER_FORM", "0.7"))   # main-line Overs: this hit rate over his last 15...
-OVER_MIN = float(os.environ.get("OVER_MIN", "4.5"))     # ...or this much edge
+OVER_MIN = float(os.environ.get("OVER_MIN", "6.0"))     # ...or this much edge
 COMBO = {"player_points_rebounds", "player_points_assists"}
 # NFL props (Nov 2026 bet log: 41-51, -25u on +3.8% "CLV"). The CLV there was mostly the alert's own edge
 # against an Aussie-consensus fair that never moved, so it proved nothing. Yardage ladders (0-4 rush yds,
@@ -63,7 +64,7 @@ NFL_BLOCK_ALL = {"player_pass_tds"}                                          # b
 # Overs priced only by our form model (no Pinnacle/FanDuel line) overrated by ~5-6 pts in the 18-30 Nov verdict
 # review (158 spots, 51% hit vs 57% rated). They now need this much edge against the market's no-vig price too.
 # In that review: market edge 5%+ went 25-11 (+18% ROI), under 5% about -8%.
-MODEL_OVER_MKT = float(os.environ.get("MODEL_OVER_MKT", "3.5"))
+MODEL_OVER_MKT = float(os.environ.get("MODEL_OVER_MKT", "5.0"))
 SHARP_SRC = {"pin", "fd"}
 
 
@@ -76,7 +77,7 @@ DRIFT_PCT = float(os.environ.get("DRIFT_PCT", "3"))      # sharp price drifting 
 # Early lines: Pinnacle's props open on low limits and move a lot, so far out it needs a bigger edge,
 # unless FanDuel agrees or the sharp line is already moving our way
 EARLY_HOURS = float(os.environ.get("EARLY_HOURS", "12"))
-EARLY_MIN = float(os.environ.get("EARLY_MIN", "4.5"))
+EARLY_MIN = float(os.environ.get("EARLY_MIN", "6"))
 # Unders: late news (limits lifted, teammates out, a starting spot) mostly pushes numbers up, so Unders bleed CLV
 UNDER_EDGE = float(os.environ.get("UNDER_EDGE", "4.5"))
 
@@ -1011,8 +1012,10 @@ def main():
             # Gemini says PASS (racing form read or the props' devil's advocate): not posted to Discord / the members'
             # app / the VIP ntfy. Jayden still gets it on his own channel, and it's logged (tier "held") so Gemini's
             # PASS calls keep getting graded, but held bets stay out of the public record
+            # Dec 2026 record: props Gemini said PASS to beat the close 69% (CLV +3.3%) vs 55% for BACK, so on props
+            # its PASS is a flag only now (GEMINI_HOLD_PROPS=1 brings the hold back). Racing PASS still holds.
             p["held"] = (p.get("gem") or {}).get("verdict") == "pass" \
-                or (((p.get("da") or {}).get("ai") or {}).get("verdict") == "pass")
+                or (GEMINI_HOLD_PROPS and ((p.get("da") or {}).get("ai") or {}).get("verdict") == "pass")
             if p["held"]:
                 print(f"held from Discord (Gemini PASS): {p['sel']}")
                 if TOPIC and _push(TOPIC, "🙈 Held (Gemini PASS) · " + title, lines, click=SITE + "/odds.html", actions=acts):
