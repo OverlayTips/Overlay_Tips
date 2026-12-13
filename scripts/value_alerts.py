@@ -170,6 +170,13 @@ def news_track(state, now):
     state["news_seen"] = {"at": now.isoformat(), "seen": seen}
     NEWS_SEEN.clear()
     NEWS_SEEN.update(seen)
+    try:   # NFL: nfl_alerts.py stamps when each player first showed up out / doubtful / inactive
+        nfl = (load(os.environ.get("NFL_STATE", "alerts-state/nfl_state.json"), {}) or {}).get("outs") or {}
+        for n, x in nfl.items():
+            if x.get("since"):
+                NEWS_SEEN[n] = x["since"].replace("Z", "+00:00")
+    except Exception as e:
+        print(f"::warning::NFL news tracker: {e}")
 
 
 LINEUP_GATE = os.environ.get("LINEUP_GATE", "1") != "0"

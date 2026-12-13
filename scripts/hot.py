@@ -288,20 +288,26 @@ NEWS_BUMP = 0.12                                       # his without-him average
 NEWS_LIMIT = 10
 
 
-def _absentees(players, out):
-    """{team: (name, avg mins, set of dates he played)} for the biggest-minutes player missing tonight."""
+NFL_WO_MIN_TOUCHES = 6   # NFL: a missing player counts if he averages 6+ carries + targets a game
+
+
+def _absentees(players, out, sport="basketball_nba"):
+    """{team: (name, avg mins, set of dates he played)} for the biggest-minutes player missing tonight.
+    NFL: biggest workload (carries + targets a game) instead of minutes."""
     try:
         from player_stats import norm
     except Exception:
         return {}
+    nfl = sport == "americanfootball_nfl"
+    use = (lambda g: g[10] + g[13]) if nfl else (lambda g: g[3])
     best = {}
     for n in out or ():
         p = players.get(norm(n))
-        gs = [g for g in (p or {}).get("g", []) if g[3] > 0]
+        gs = [g for g in (p or {}).get("g", []) if (g[3] > 0 and (not nfl or use(g) + g[7] > 0))]
         if not p or len(gs) < WO_MIN_GAMES:
             continue
-        mins = sum(g[3] for g in gs) / len(gs)
-        if mins < WO_MIN_MINS:
+        mins = sum(use(g) for g in gs) / len(gs)
+        if mins < (NFL_WO_MIN_TOUCHES if nfl else WO_MIN_MINS):
             continue
         t = p.get("team")
         if t and (t not in best or mins > best[t][1]):
@@ -374,7 +380,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
     ST = NFL_STAT if nfl else STAT
     dcache = {}
     glines = {ev["id"]: _nfl_lines(ev) for ev in games or ()} if nfl else {}
-    absent = _absentees(players, out)
+    absent = _absentees(players, out, sport)
     rets = _returners(players, back) if sport == "basketball_nba" else {}
     # role + matchup context (NBA only; see matchups.py)
     mx = None
@@ -621,7 +627,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                 vtop[key] = item
             # news edge (NBA): teammate out tonight, a real usage bump without him, and no Pinnacle line to say the
             # market's already caught up. value_alerts checks the injury is fresh before it alerts.
-            if wo and sport == "basketball_nba" and src != "pin" and price <= VALUE_MAX_PRICE \
+            if wo and sport in ("basketball_nba", "americanfootball_nfl") and src != "pin" and price <= VALUE_MAX_PRICE \
                     and wo["avg"] >= wo["with"] * (1 + NEWS_BUMP) and wo["avg"] - wo["with"] >= 1.0 and len(ps) >= 2:
                 pn = NEWS_W * p_form + (1 - NEWS_W) * p_mkt
                 ev_n = (pn * price - 1) * 100

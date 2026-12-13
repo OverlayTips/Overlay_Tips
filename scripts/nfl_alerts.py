@@ -122,6 +122,8 @@ def main():
     gone = {(d.get("player") or {}).get("id") for d in des if d.get("game_status") == "out" or d.get("active") is False}
     ucache = {}
     cur = {}
+    prev_outs = (state or {}).get("outs") if (state or {}).get("wk") == [season, week, stype] else None
+    outs = {}   # {name: {t, pos, since}}: who's missing, for value_alerts' news picks (fresh = since < 3h ago)
     for d in des:
         p, t, g = d.get("player") or {}, d.get("team") or {}, games.get(d.get("game_id"))
         if not g or (p.get("position_abbreviation") or "") not in POS:
@@ -129,6 +131,13 @@ def main():
         k = str(d["id"])
         gs, act = d.get("game_status"), d.get("active")
         cur[k] = [gs, act]
+        if (act is False or (gs in ("out", "doubtful") and act is not True)) \
+                and g.get("status_state") in ("scheduled", "delayed", None):
+            nm = f"{p.get('first_name', '')} {p.get('last_name', '')}".strip()
+            old = (prev_outs or {}).get(nm) or {}
+            outs[nm] = {"t": t.get("abbreviation", ""), "pos": p.get("position_abbreviation", ""),
+                        "since": old.get("since") or ("2000-01-01T00:00:00Z" if prev_outs is None and state is not None and "outs" not in state
+                                                      else now.strftime("%Y-%m-%dT%H:%M:%SZ"))}
         if state is None or g.get("status_state") not in ("scheduled", "delayed", None):
             continue   # first run, or the game has started
         was = seen.get(k) or [None, None]
@@ -179,7 +188,7 @@ def main():
         print(f"pushed {n} updates")
     else:
         print("no changes" if state is not None else f"first run: recorded {len(cur)} designations")
-    json.dump({"wk": [season, week, stype], "d": {**seen, **cur}, "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")},
+    json.dump({"wk": [season, week, stype], "d": {**seen, **cur}, "outs": outs, "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")},
               open(STATE, "w"), separators=(",", ":"))
 
 

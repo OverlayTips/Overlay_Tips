@@ -94,6 +94,15 @@ def nfl_injury_sig():
         return None
 
 
+def nfl_outs():
+    """{name: {t, pos, since}} of NFL players out / doubtful / inactive this week (nfl_alerts.py)."""
+    try:
+        with open(NFL_STATE) as f:
+            return (json.load(f) or {}).get("outs") or {}
+    except Exception:
+        return {}
+
+
 def injury_sig():
     """Fingerprint of the NBA injury report + confirmed lineups, so a change re-pulls tonight's NBA props
     straight away (that's exactly when the bookies' prices go stale)."""
@@ -531,11 +540,19 @@ def main():
             legs += hn.pop("_legs", [])
             print(f"hot stats NBL: {len(hn['items'])} props, {len(hn['value'])} value")
         if (stats.get("nfl") or {}).get("players"):
-            hf = hot.build(list(props.values()), stats["nfl"], NOW, TS, sport="americanfootball_nfl", games=events)
+            nouts = nfl_outs()
+            hf = hot.build(list(props.values()), stats["nfl"], NOW, TS, sport="americanfootball_nfl", games=events,
+                           out=set(nouts))
+            if nouts:   # an out / inactive player's own props come off every list
+                from player_stats import norm as _pn
+                gone = {_pn(n) for n in nouts}
+                for lst in ("items", "value", "cold", "news"):
+                    hf[lst] = [it for it in hf.get(lst) or [] if _pn(it.get("player")) not in gone]
             hf.pop("_legs", None)   # the SGM builder is basketball only
             hj["items"] += hf["items"]
             hj["value"] = sorted(hj["value"] + hf["value"], key=lambda x: -x["value"])
             hj["cold"] += hf["cold"]
+            hj["news"] = (hj.get("news") or []) + (hf.get("news") or [])
             print(f"hot stats NFL: {len(hf['items'])} props, {len(hf['value'])} value")
         if avail:   # drop Out/Doubtful players, flag Questionable / not starting
             for lst in ("items", "value", "cold", "news"):
