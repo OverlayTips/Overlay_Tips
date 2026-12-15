@@ -139,7 +139,7 @@ def _day(units, clv, day):
     for i in range(1, len(units or [])):
         t, cum, sel, res = units[i][:4]
         if datetime.fromisoformat(t.replace("Z", "+00:00")).astimezone(MEL).date().isoformat() == day and res in ("win", "loss"):
-            legs.append((sel, round(cum - units[i - 1][1], 2), res))
+            legs.append((sel, round(cum - units[i - 1][1], 2), res, "pass" in units[i][4:]))
     cl = [x[2] for x in (clv or []) if datetime.fromisoformat(x[0].replace("Z", "+00:00")).astimezone(MEL).date().isoformat() == day]
     return legs, cl
 
@@ -158,7 +158,7 @@ def daily_results(record, now):
         any_ = True
         u, w = sum(l[1] for l in legs), sum(l[2] == "win" for l in legs)
         lines += ["", f"**{name}: {fmt(u)}** · {w}/{len(legs)} won" + (f" · {sum(cl) / len(cl):+.1f}% avg CLV" if cl else "")]
-        lines += [f"{'✅' if r == 'win' else '❌'} {s} {fmt(p)}" for s, p, r in legs[:10]]
+        lines += [f"{'✅' if r == 'win' else '❌'} {s} {fmt(p)}" + (" · 🤖 Gemini PASS" if gp else "") for s, p, r, gp in legs[:10]]
         if len(legs) > 10:
             lines.append(f"+ {len(legs) - 10} more on the record")
         if tot and tot.get("w", 0) + tot.get("l", 0):

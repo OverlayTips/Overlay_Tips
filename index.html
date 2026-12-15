@@ -42,7 +42,7 @@
 /* old referral links (/?ref=handle) go to the giveaway page */
 (function(){var q=location.search;if(/[?&]ref=/.test(q))location.replace('giveaway.html'+q);})();
 </script>
-<link rel="stylesheet" href="site.css?v=20261111a">
+<link rel="stylesheet" href="site.css?v=20261215a">
 <link rel="stylesheet" href="plain.css?v=6">
 <style>
 .wire-card{border-color:#6b5a22!important;background:linear-gradient(135deg,#2a2208,#0e1312 55%)!important}
@@ -532,7 +532,7 @@ function yesterday(D){
   const sets={v:{units:D.units,clv:D.clv_days}, m:{units:(D.members||{}).units, clv:(D.members||{}).clv_days}, f:{units:(D.founders||{}).units, clv:(D.founders||{}).clv_days}};
   const render=k=>{
     const units=sets[k].units||[], legs=[];
-    for(let i=1;i<units.length;i++){ const [t,cum,sel,res]=units[i]; if(melDay(t)===yd && (res==='win'||res==='loss')) legs.push([sel,+(cum-units[i-1][1]).toFixed(2),res]); }
+    for(let i=1;i<units.length;i++){ const [t,cum,sel,res,gp]=units[i]; if(melDay(t)===yd && (res==='win'||res==='loss')) legs.push([sel,+(cum-units[i-1][1]).toFixed(2),res,gp==='pass']); }
     const clv=(sets[k].clv||[]).filter(x=>melDay(x[0])===yd).map(x=>x[2]);
     const u=$id('ydayU'), ul=$id('ydayLegs'), more=$id('ydayMore'), st=$id('ydayStats');
     if(!legs.length && !clv.length){ u.textContent='–'; u.classList.remove('neg'); $id('ydayWhat').textContent='No bets graded yesterday.'; st.innerHTML=''; ul.innerHTML=''; more.hidden=true; return; }
@@ -541,7 +541,7 @@ function yesterday(D){
     $id('ydayWhat').textContent=[legs.length?`${w}/${legs.length} graded bets won`:null, ac!=null?`${pct(ac)} avg CLV on ${clv.length} alerts`:null].filter(Boolean).join(' · ');
     st.innerHTML=[['Alerts',clv.length||legs.length],['Avg CLV',pct(ac)],['Strike',legs.length?w+'/'+legs.length:'–']].map(([l,v])=>`<div><span>${l}</span><b>${v}</b></div>`).join('');
     const sh=legs.slice(0,10);
-    ul.innerHTML=sh.map(([b,pl,r])=>`<li class="${r==='win'?'w':'l'}"><i>${r==='win'?'✓':'✗'}</i><span>${escH(b)}</span><em><b>${fmt(pl)}</b></em></li>`).join('');
+    ul.innerHTML=sh.map(([b,pl,r,gp])=>`<li class="${r==='win'?'w':'l'}"><i>${r==='win'?'✓':'✗'}</i><span>${escH(b)}${gp?' <small class="gp" title="Gemini said PASS on this one">Gemini PASS</small>':''}</span><em><b>${fmt(pl)}</b></em></li>`).join('');
     more.hidden=legs.length<=sh.length; more.innerHTML=`+ ${legs.length-sh.length} more graded bets on the <a href="record.html">full record</a>`;
   };
   const tabs=$id('ydayTabs').querySelectorAll('button');

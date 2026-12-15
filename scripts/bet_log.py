@@ -468,14 +468,15 @@ def write_public(log, now):
     for b in done:
         groups.setdefault(bucket(b), []).append(b)
         srcs.setdefault("Pinnacle" if b.get("src") in ("pin", "hot-pin") else "FanDuel" if b.get("src") in ("fd", "hot-fd") else "Bookie consensus", []).append(b)
-    # running profit in units at the suggested stakes, one point per graded bet: [start, units, sel, result]
+    # running profit in units at the suggested stakes, one point per graded bet: [start, units, sel, result(, "pass")]
+    # a 5th "pass" marks a posted bet Gemini said PASS to (props: PASS is a flag only, the bet still goes out)
     units, days = 0.0, []
     for b in done:
         if b.get("result") in ("win", "loss"):
             if not days:
                 days.append([b["start"], 0, "Start", ""])
             units += ((b["price"] - 1) if b["result"] == "win" else -1) * (b.get("stake") or 1)
-            days.append([b["start"], round(units, 2), b.get("sel", ""), b["result"]])
+            days.append([b["start"], round(units, 2), b.get("sel", ""), b["result"]] + (["pass"] if b.get("dav") == "pass" else []))
     # CLV over time, one point per bet with a close: [start, running avg CLV %, this bet's CLV %, bets so far]
     clv_days, tot, cnt = [], 0.0, 0
     for b in done:
@@ -499,7 +500,7 @@ def write_public(log, now):
                 if not pts:
                     pts.append([b["start"], 0, "Start", ""])
                 u += ((b["price"] - 1) if b["result"] == "win" else -1) * (b.get("stake") or 1)
-                pts.append([b["start"], round(u, 2), b.get("sel", ""), b["result"]])
+                pts.append([b["start"], round(u, 2), b.get("sel", ""), b["result"]] + (["pass"] if b.get("dav") == "pass" else []))
         clv, t, c = [], 0.0, 0
         for b in rows:
             if b.get("clv") is not None:
