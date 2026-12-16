@@ -387,6 +387,7 @@ class Live:
         self.channel, self.pick, self.label = channel, pick or posted, label
         self.held = set()   # held (never posted) selections: any tally line for them is dropped
         self.day_sels = {}   # Melbourne day -> {selection: stake} for every bet this channel tracks that day ("bets left")
+        self.info = {}   # selection -> (price, live progress text) for the ⏳ lines of bets not settled yet
         self.cid = discord_post._channel(channel)
         if not self.cid:
             raise LookupError(f"no #{channel} channel: run the Discord setup workflow first")
@@ -425,6 +426,7 @@ class Live:
             if self.pick(b):
                 d = datetime.fromisoformat(b["start"].replace("Z", "+00:00")).astimezone(MEL).date()
                 self.day_sels.setdefault(d, {})[b["sel"]] = float(b.get("stake") or 1)
+                self.info.setdefault(b["sel"], (float(b.get("price") or 1), "not started"))
 
     def upsert(self, key, text):
         old = self.msgs.get(key)
@@ -450,9 +452,9 @@ class Live:
         stake, price = float(b.get("stake") or 1), float(b.get("price") or 1)
         u = 0.0 if res == "void" else ((price - 1) * stake if res == "win" else -stake)
         line = f"{ICON[res]} {'🎯 BOTD · ' if b.get('botd') else ''}**{b['sel']}** · {detail} · {game} · {stake:g}u @ {price:.2f} → `{u:+.2f}u`"
-        prev = rows.get(b["sel"])
-        if not (prev and prev[0] == res and re.search(r"u @ [\d.]+ → `", prev[1])):   # settled & counted: keep its line
-            rows[b["sel"]] = (res, line)
+        # always rewrite: an Over cashes mid-game (e.g. at 2 threes), so its stat keeps moving until the final;
+        # totals are re-summed from the lines every time, so this never double counts
+        rows[b["sel"]] = (res, line)
         self._write(day, key, old, rows, carry, folded, f"{res} {b['sel']}")
 
     def refresh(self, day):
@@ -511,11 +513,13 @@ class Live:
         head = (f"📊 **Today's tally · {day.strftime('%a %-d %b')}**\n"
                 f"**✅{w} ❌{l}" + (f" ↩️{v}" if v else "") + f" ⏳{left} {uicon}{units:+.1f}u 💵{staked:g}/{total:g}u**\n"
                 f"-# {w}W-{l}L{rate}{roi} · {staked:g}u settled of {total:g}u staked today · {left} left\n")
+        waiting = [f"⏳ **{x}** · {self.info.get(x, (1, 'not started'))[1]} · "
+                   f"{self.day_sels[day][x]:g}u @ {self.info.get(x, (1, ''))[0]:.2f}" for x in pend]
         early = ""
         if sum(carry[:3]):
             early = f"-# …plus {sum(carry[:3])} earlier: {carry[0]}W-{carry[1]}L-{carry[2]}V · `{carry[3]:+.2f}u` · {carry[4]:g}u staked · f:{''.join(folded)}\n"
         foot = f"\n-# Live tally · updates as bets settle · `live:{key}` · {FOOT[3:]}"
-        return head + early + "\n".join(t for _, t in rows.values()) + foot
+        return head + early + "\n".join([t for _, t in rows.values()] + waiting) + foot
 
     @staticmethod
     def _tally_rows(text):
@@ -574,6 +578,7 @@ def one_pass(lives, bets):
             if not live.pick(b):
                 continue
             games[id(live)].setdefault(k, (box, state, clock, []))[3].append(f"{icon} {name(b)} · {text}")
+            live.info[b["sel"]] = (float(b.get("price") or 1), f"{text} · {g}" + (f" · {clock}" if clock and state != "final" else ""))
             if res:
                 live.result(b, res, text.split(" · ")[0] if res != "void" else "Didn't play", g)
         if state != "final":
