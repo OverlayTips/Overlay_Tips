@@ -478,6 +478,8 @@ class Live:
             r0, t0 = rows.pop(olds[0])
             u0, s0 = self._nums(r0, t0)
             carry = [carry[0] + (r0 == "win"), carry[1] + (r0 == "loss"), carry[2] + (r0 == "void"), carry[3] + u0, carry[4] + s0]
+        if len(text) > 1990:   # still too long with nothing settled left to fold (lots of live bets): cut the waiting list
+            text = self._tally_text(day, key, rows, carry, folded, cap=1990)
         if old and old[1] == text:
             return
         new = key not in self.msgs
@@ -498,7 +500,7 @@ class Live:
             return (float(m2.group(1)) if m2 else 0.0), 0.0
         return float(m.group(2)), (0.0 if res == "void" else float(m.group(1)))
 
-    def _tally_text(self, day, key, rows, carry, folded):
+    def _tally_text(self, day, key, rows, carry, folded, cap=None):
         w, l, v, units, staked = carry
         for r, t in rows.values():
             w, l, v = w + (r == "win"), l + (r == "loss"), v + (r == "void")
@@ -519,7 +521,15 @@ class Live:
         if sum(carry[:3]):
             early = f"-# …plus {sum(carry[:3])} earlier: {carry[0]}W-{carry[1]}L-{carry[2]}V · `{carry[3]:+.2f}u` · {carry[4]:g}u staked · f:{''.join(folded)}\n"
         foot = f"\n-# Live tally · updates as bets settle · `live:{key}` · {FOOT[3:]}"
-        return head + early + "\n".join([t for _, t in rows.values()] + waiting) + foot
+        text = head + early + "\n".join([t for _, t in rows.values()] + waiting) + foot
+        if cap:   # Discord's 2000-char limit: show as many waiting bets as fit, then "+N more" (totals above stay complete)
+            for n in range(len(waiting), -1, -1):
+                more = f"\n-# …+{len(waiting) - n} more still going (see game cards)" if n < len(waiting) else ""
+                text = head + early + "\n".join([t for _, t in rows.values()] + waiting[:n]) + more + foot
+                if len(text) <= cap:
+                    break
+            text = text[:cap]
+        return text
 
     @staticmethod
     def _tally_rows(text):
