@@ -258,6 +258,79 @@ def gemini(p, d):
 VERDICT = {"back": "✅ BACK", "pass": "❌ PASS"}
 
 
+def _claude():
+    import importlib, sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    return importlib.import_module("claude_ai")
+
+
+def _bet(p):
+    src = {k: v for k, v in (p.get("src_item") or {}).items() if k not in _DROP}
+    prices = (p.get("src_item") or {}).get("prices") or {}
+    return {"bet": p.get("sel"), "side": (p.get("log") or {}).get("side"), "price": p.get("price"), "book": p.get("book"),
+            "our_edge_pct": p.get("edge"), "other_bookie_prices": dict(list(prices.items())[:8]), "data": src}
+
+
+def debate(p, d):
+    """Claude argues with Gemini's call, then Gemini gets one reply to hold or change it.
+    {"claude": {"verdict", "why", "points"}, "reply": {"verdict", "text"} or None, "final": "back"|"pass"|"split"}
+    or None (no Anthropic key, no Gemini call to argue with, or the call failed). Flag only, like the rest."""
+    ai = d.get("ai") or {}
+    c = _claude()
+    if not c.enabled() or ai.get("verdict") not in ("back", "pass"):
+        if c.enabled() and not ai:
+            d["debate_err"] = "no Gemini call to argue with"
+        return None
+    other = "back it" if ai["verdict"] == "pass" else "pass on it"
+    news = (f"\nLate news check (Google search): {d['news']['status']}: " + " ".join(d["news"]["points"])
+            if d.get("news") else "")
+    prompt = (
+        "You're in a two-AI debate for a sports betting tips service. Our model flagged the bet below as value. "
+        f"Gemini has already reviewed it and said {ai['verdict'].upper()}"
+        + (f" ({ai['why']})" if ai.get("why") else "") + ". Its points:\n"
+        + "\n".join(f"- {t}" for t in ai.get("points") or ["(none)"])
+        + "\n\nRule-based checks against the bet:\n" + "\n".join(f"- {t}" for t in d.get("points") or ["(nothing)"])
+        + news +
+        f"\n\nYour job: argue with Gemini. Make the strongest honest case to {other}, and check Gemini's points "
+        "against the data: call out anything it got wrong, overstated or left out. Use ONLY the data given; don't "
+        "invent injuries, news or stats. 'l10' is the hit rate over the last 15 games, 'l5' last 5, 'vs' vs tonight's "
+        "opponent, 'games' the game log (newest first: date, opp, home/away, stat, minutes), 'mkt' the market's "
+        "chance, 'prob' ours, 'msrc' the sharp book the fair price came from.\n"
+        "Context from our own results: Gemini's PASS calls have actually done better than its BACK calls, and prices "
+        "that beat Pinnacle/FanDuel have been our best bets. Unders have beaten the close far more than Overs.\n"
+        "Then give YOUR honest call, BACK or PASS. If Gemini's case really is right, you can agree, but say why.\n"
+        "Reply as JSON: {\"points\": [up to 3 short sentences, casual Aussie punter voice, no emojis, aimed at "
+        "Gemini's argument], \"verdict\": \"back\"|\"pass\", \"why\": one short sentence on your call}\n\n"
+        + json.dumps(_bet(p), default=str))
+    out = c.ask(prompt, json_out=True, max_tokens=600, label="debate")
+    vd = str((out or {}).get("verdict", "")).lower()
+    if vd not in ("back", "pass"):
+        d["debate_err"] = c.last_error or "unreadable reply"
+        return None
+    cl = {"verdict": vd, "why": str(out.get("why") or "").strip(), "model": c.MODEL,
+          "points": [str(t).strip() for t in out.get("points") or [] if str(t).strip()][:3]}
+
+    # Gemini's right of reply: hold or change its call (one more Gemini call, off with DEBATE_REPLY=0)
+    rep = None
+    g = _gem()
+    if os.environ.get("DEBATE_REPLY", "1") == "1" and g.enabled():
+        r = g.ask(
+            f"You reviewed this bet and said {ai['verdict'].upper()}: " + " ".join(ai.get("points") or []) +
+            f"\nClaude pushed back and says {vd.upper()}: " + " ".join(cl["points"]) + (f" ({cl['why']})" if cl["why"] else "") +
+            "\nUsing ONLY the data below, reply to Claude in one or two short sentences (casual Aussie punter voice, "
+            "no emojis). Change your call only if its points are actually right; don't fold just to agree.\n"
+            "Reply as JSON: {\"text\": your reply, \"verdict\": \"back\"|\"pass\"}\n\n" + json.dumps(_bet(p), default=str),
+            json_out=True, max_tokens=300, label="debate reply")
+        rv = str((r or {}).get("verdict", "")).lower()
+        if rv in ("back", "pass"):
+            rep = {"verdict": rv, "text": str(r.get("text") or "").strip()}
+    gfinal = (rep or {}).get("verdict") or ai["verdict"]
+    return {"claude": cl, "reply": rep, "final": vd if vd == gfinal else "split"}
+
+
+FINAL = {"back": "✅ Both say BACK", "pass": "❌ Both say PASS", "split": "🤷 Split call"}
+
+
 NEWS = {"clear": "✅ Nothing worrying", "warning": "⚠️ Worth a look", "out": "🚫 Reported out"}
 
 
@@ -340,6 +413,21 @@ def thread(d, sel):
             lines.append(f"**🤖 Gemini says: {VERDICT[ai['verdict']]}**" + (f" · {ai['why']}" if ai.get("why") else ""))
     elif d.get("ai_err"):
         lines += ["", f"-# 🤖 Gemini unavailable for this one ({d['ai_err']})"]
+    db = d.get("debate")
+    if db:
+        cl = db["claude"]
+        lines += ["", "**🧠 Claude argues back**"]
+        lines += [f"• {t}" for t in cl["points"]] or ["Nothing to add."]
+        lines.append(f"**🧠 Claude says: {VERDICT[cl['verdict']]}**" + (f" · {cl['why']}" if cl.get("why") else ""))
+        rp = db.get("reply")
+        if rp:
+            changed = rp["verdict"] != ai["verdict"]
+            lines += ["", f"**🤖 Gemini replies · {'changes to' if changed else 'sticks with'} {VERDICT[rp['verdict']]}**"]
+            if rp.get("text"):
+                lines.append(f"• {rp['text']}")
+        lines += ["", f"**⚖️ Final: {FINAL[db['final']]}**"]
+    elif d.get("debate_err"):
+        lines += ["", f"-# 🧠 Claude debate skipped ({d['debate_err']})"]
     nw = d.get("news")
     if nw:
         lines += ["", f"**📰 Late news check · {NEWS[nw['status']]}**"]
