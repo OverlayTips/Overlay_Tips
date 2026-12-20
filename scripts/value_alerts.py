@@ -1148,7 +1148,11 @@ def main():
                             if db:
                                 p["da"]["debate"] = db
                                 print(f"debate: Claude {db['claude']['verdict']}, final {db['final']} vs {p['sel']}")
-                                lines[1] += f"\n🧠 Claude: {da.VERDICT[db['claude']['verdict']]} · ⚖️ {da.FINAL[db['final']]}"
+                                cl, rp = db["claude"], db.get("reply") or {}
+                                lines[1] += f"\n🧠 Claude: {da.VERDICT[cl['verdict']]}" + (f" · {cl['why']}" if cl.get("why") else "")
+                                # say when Gemini flipped after Claude's reply, or "Both say PASS" under a Gemini BACK reads wrong
+                                flip = rp.get("verdict") and rp["verdict"] != ai["verdict"]
+                                lines[1] += f"\n⚖️ {da.FINAL[db['final']]}" + (f" (Gemini changed to {rp['verdict'].upper()})" if flip else "")
                         except Exception as e:
                             print(f"::warning::debate failed: {e}")
                     th = da.thread(p["da"], p["sel"])
