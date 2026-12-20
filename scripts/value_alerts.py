@@ -36,6 +36,7 @@ DISCORD = SITE + "/discord.html"
 NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "2"))   # late news check (Google search via Gemini): founder picks + alerts staked this big
 GEMINI_HOLD_PROPS = os.environ.get("GEMINI_HOLD_PROPS", "0") == "1"   # Gemini PASS on a prop: hold it (1) or just flag it (0)
 GEMINI_PER_DAY = int(os.environ.get("GEMINI_PER_DAY", "200"))   # Gemini calls a day from the alerts (free tier cap is per day)
+CLAUDE_PER_DAY = int(os.environ.get("CLAUDE_PER_DAY", "150"))   # Claude debate calls a day (caps the Anthropic bill)
 MIN_FORM = float(os.environ.get("MIN_FORM", "0.6"))   # player props: he must have landed this side in 60%+ of his last 15
 MIN_FORM_GAMES = 3
 UNDER_MIN_GAMES = int(os.environ.get("UNDER_MIN_GAMES", "8"))   # Unders: a short sample is often a minutes limit / injury stretch
@@ -1033,6 +1034,11 @@ def main():
         gemini.use_budget(state, GEMINI_PER_DAY)
     except Exception as e:
         print(f"::warning::gemini budget: {e}")
+    try:   # Claude's side of the debate: its own daily cap
+        import claude_ai
+        claude_ai.use_budget(state, CLAUDE_PER_DAY)
+    except Exception as e:
+        print(f"::warning::claude budget: {e}")
 
     try:   # league + market types the bet log found don't beat the closing price
         import bet_log
@@ -1137,6 +1143,14 @@ def main():
                         print(f"devil's advocate (Gemini): {ai['level']}, {ai.get('verdict')} vs {p['sel']}")
                         if ai.get("verdict"):   # BACK / PASS on the alert itself (flag only, the alert still goes)
                             lines[1] += f"\n🤖 Gemini: {da.VERDICT[ai['verdict']]}" + (f" · {ai['why']}" if ai.get("why") else "")
+                        try:   # Claude argues with Gemini's call, Gemini gets a reply (flag only, graded on the bet log)
+                            db = da.debate(p, p["da"])
+                            if db:
+                                p["da"]["debate"] = db
+                                print(f"debate: Claude {db['claude']['verdict']}, final {db['final']} vs {p['sel']}")
+                                lines[1] += f"\n🧠 Claude: {da.VERDICT[db['claude']['verdict']]} · ⚖️ {da.FINAL[db['final']]}"
+                        except Exception as e:
+                            print(f"::warning::debate failed: {e}")
                     th = da.thread(p["da"], p["sel"])
                     print(f"devil's advocate: {p['da']['level']} ({p['da']['score']}) vs {p['sel']}")
                 except Exception as e:
@@ -1200,7 +1214,10 @@ def main():
                  **({"sm": steam(p.get("src_item")).get("pct")} if steam(p.get("src_item")) else {}),   # sharp move at alert time
                  **({"da": p["da"]["score"]} if p.get("da") else {}),
                  **({"dai": p["da"]["ai"]["level"]} if (p.get("da") or {}).get("ai") else {}),
-                 **({"dav": p["da"]["ai"]["verdict"]} if ((p.get("da") or {}).get("ai") or {}).get("verdict") else {})}
+                 **({"dav": p["da"]["ai"]["verdict"]} if ((p.get("da") or {}).get("ai") or {}).get("verdict") else {}),
+                 # Claude vs Gemini debate: Claude's call ("cv") and the final after Gemini's reply ("dbt": back/pass/split)
+                 **({"cv": p["da"]["debate"]["claude"]["verdict"], "dbt": p["da"]["debate"]["final"]}
+                    if (p.get("da") or {}).get("debate") else {})}
                 for p in sent if p.get("log") and p.get("start")]
         try:
             old = load(os.path.join(OUT, "new_alerts.json"), [])
