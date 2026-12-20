@@ -1147,7 +1147,9 @@ def main():
                             db = da.debate(p, p["da"])
                             if db:
                                 p["da"]["debate"] = db
-                                print(f"debate: Claude {db['claude']['verdict']}, final {db['final']} vs {p['sel']}")
+                                print(f"debate: Claude {db['claude']['verdict']}, final {db['final']} vs {p['sel']}"
+                                      f" | why: {db['claude'].get('why')} | points: {db['claude'].get('points')}"
+                                      f" | Gemini reply: {(db.get('reply') or {}).get('text')}")
                                 cl, rp = db["claude"], db.get("reply") or {}
                                 lines[1] += f"\n🧠 Claude: {da.VERDICT[cl['verdict']]}" + (f" · {cl['why']}" if cl.get("why") else "")
                                 # say when Gemini flipped after Claude's reply, or "Both say PASS" under a Gemini BACK reads wrong
