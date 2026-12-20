@@ -353,7 +353,7 @@ def bucket_mult(p):
     m = 1.0
     if lg.get("desc"):
         m *= 1.25 if lg.get("side") == "Under" else 0.75
-    if str(lg.get("src") or "").replace("hot-", "") == "pin":
+    if str(lg.get("src") or "").replace("hot-", "") in SHARP_SRC:   # Pinnacle or FanDuel fair price (FD: 81% beat the close, +3.5% CLV to 20 Dec)
         m *= 1.2
     if steamed(v):
         m *= 1.25
