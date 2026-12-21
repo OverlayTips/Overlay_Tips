@@ -302,7 +302,7 @@ def debate(p, d):
         "Reply as JSON: {\"points\": [up to 3 short sentences, casual Aussie punter voice, no emojis, aimed at "
         "Gemini's argument], \"verdict\": \"back\"|\"pass\", \"why\": one short sentence on your call}\n\n"
         + json.dumps(_bet(p), default=str))
-    out = c.ask(prompt, json_out=True, max_tokens=600, label="debate")
+    out = c.ask(prompt, json_out=True, max_tokens=1500, label="debate")
     vd = str((out or {}).get("verdict", "")).lower()
     if vd not in ("back", "pass"):
         d["debate_err"] = c.last_error or "unreadable reply"
