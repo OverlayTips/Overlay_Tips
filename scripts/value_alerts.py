@@ -31,7 +31,7 @@ SHARP_EXEMPT = {x.strip() for x in os.environ.get("SHARP_EXEMPT", "basketball_nb
 EXEMPT_MIN = float(os.environ.get("EXEMPT_MIN", "6.0"))
 SHARP_NAME = {"pin": "Pinnacle", "fd": "FanDuel"}
 REALERT_PRICE = 0.05   # same pick alerts again only when the price is up this much (or the edge is up 3+ points)
-MAX_PRICE = float(os.environ.get("MAX_PRICE", "2.0"))   # sports bets over this price never alert (racing exempt)
+MAX_PRICE = float(os.environ.get("MAX_PRICE", "3.5"))   # sports bets over this price never alert (racing exempt); Kelly staking already shrinks longer-odds stakes
 DISCORD = SITE + "/discord.html"
 NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "2"))   # late news check (Google search via Gemini): founder picks + alerts staked this big
 GEMINI_HOLD_PROPS = os.environ.get("GEMINI_HOLD_PROPS", "0") == "1"   # Gemini PASS on a prop: hold it (1) or just flag it (0)

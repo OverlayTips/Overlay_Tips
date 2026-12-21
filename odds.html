@@ -292,7 +292,7 @@
       <label class="stakebox" id="mvBox" hidden>Show<select id="mvSel"><option value="all">Steamers + drifters</option><option value="steam">Steamers (shortening)</option><option value="drift">Drifters (lengthening)</option></select></label>
       <label class="stakebox" id="bookBox" hidden>Bookie<select id="bookSel"></select></label>
       <label class="stakebox" id="gapBox" hidden>Min gap<select id="gapSel"><option value="3">3%</option><option value="5" selected>5%</option><option value="8">8%</option><option value="12">12%</option></select></label>
-      <label class="stakebox" id="maxBox" hidden>Max odds<select id="maxSel"><option value="2" selected>$2.00</option><option value="2.5">$2.50</option><option value="3">$3.00</option></select></label>
+      <label class="stakebox" id="maxBox" hidden>Max odds<select id="maxSel"><option value="2">$2.00</option><option value="2.5">$2.50</option><option value="3">$3.00</option><option value="3.5" selected>$3.50</option><option value="4">$4.00</option></select></label>
       <label class="stakebox" id="bpropsBox" hidden>Betfair comm %<input id="bcomm" type="number" inputmode="decimal" min="0" max="50" step="any" value="6"></label>
     </div>
   </div>
@@ -1142,7 +1142,7 @@ function findArbs(evs){
 }
 
 /* ---------- prop picks: overs/unders under a max price where one bookie is well above the rest ---------- */
-let gapMin=+store.get('gapMin',5), maxOdds=+store.get('maxOdds2',2);
+let gapMin=+store.get('gapMin',5), maxOdds=+store.get('maxOdds3',3.5);
 /* Value SGMs: built in scripts/sgm.py from the Hot stats legs (form + bookie consensus), one bookie per SGM */
 function renderSGM(){
   const S=DATA.sgm||{items:[]}, now=new Date();
@@ -1224,7 +1224,7 @@ function renderBook(){
 }
 $('bookSel').onchange=e=>{bookFilter=e.target.value;store.set('bookFilter',bookFilter);render();};
 $('gapSel').onchange=e=>{gapMin=+e.target.value;store.set('gapMin',gapMin);render();};
-$('maxSel').onchange=e=>{maxOdds=+e.target.value;store.set('maxOdds2',maxOdds);render();};
+$('maxSel').onchange=e=>{maxOdds=+e.target.value;store.set('maxOdds3',maxOdds);render();};
 
 /* ---------- market movers: biggest price moves since the tracker first saw each price ---------- */
 let mvMode=store.get('mvMode','all');
