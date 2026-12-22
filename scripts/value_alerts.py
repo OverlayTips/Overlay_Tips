@@ -27,7 +27,9 @@ SHARP_ONLY = os.environ.get("SHARP_ONLY", "1") != "0"
 # Leagues no sharp book prices props for. NBL: Pinnacle/FanDuel don't post NBL props, so the sharp-only rule
 # (2 Dec) blocked nearly every NBL alert, and NBL props were the best market in the log (9-3, +4.9% CLV).
 # These alert against the Aussie market instead, on a higher bar; the bet log's CLV mutes still police them.
-SHARP_EXEMPT = {x.strip() for x in os.environ.get("SHARP_EXEMPT", "basketball_nbl").split(",") if x.strip()}
+# Dec 2026: "Bookie consensus" bets (no Pinnacle/FanDuel line) were 382 bets at -0.3% CLV, 0.3% ROI: no edge.
+# Nothing is exempt any more (NBL used to be). SHARP_EXEMPT=basketball_nbl brings NBL's exemption back.
+SHARP_EXEMPT = {x.strip() for x in os.environ.get("SHARP_EXEMPT", "").split(",") if x.strip()}
 EXEMPT_MIN = float(os.environ.get("EXEMPT_MIN", "6.0"))
 SHARP_NAME = {"pin": "Pinnacle", "fd": "FanDuel"}
 REALERT_PRICE = 0.05   # same pick alerts again only when the price is up this much (or the edge is up 3+ points)
@@ -55,6 +57,7 @@ GAME_MIN = float(os.environ.get("GAME_MIN", "5.0"))     # game markets: Pinnacle
 COMBO_MIN = float(os.environ.get("COMBO_MIN", "4.5"))   # Pts + Reb / Pts + Ast props
 OVER_FORM = float(os.environ.get("OVER_FORM", "0.7"))   # main-line Overs: this hit rate over his last 15...
 OVER_MIN = float(os.environ.get("OVER_MIN", "6.0"))     # ...or this much edge
+OVER_EDGE = float(os.environ.get("OVER_EDGE", "6.0"))   # every prop Over: Pinnacle line + this much edge (see refine)
 COMBO = {"player_points_rebounds", "player_points_assists"}
 # NFL props (Nov 2026 bet log: 41-51, -25u on +3.8% "CLV"). The CLV there was mostly the alert's own edge
 # against an Aussie-consensus fair that never moved, so it proved nothing. Yardage ladders (0-4 rush yds,
@@ -242,6 +245,13 @@ def refine(p, form=None, ladder=False):
         mkt_edge = (p["price"] * v["mkt"] - 1) * 100
         if mkt_edge < MODEL_OVER_MKT:
             return f"model-priced Over only {mkt_edge:+.1f}% vs market (needs {MODEL_OVER_MKT:g}%)"
+    # Dec 2026 record: prop Overs 51% beat-the-close, +0.9% CLV v Unders 82%, +4.4%. Every Over (main line or
+    # ladder) now needs Pinnacle's line and OVER_EDGE% edge against it. OVER_EDGE=0 turns the edge bar off.
+    if lg.get("side") == "Over" and OVER_EDGE > 0:
+        if str(lg.get("src") or "").replace("hot-", "") != "pin":
+            return "Over without a Pinnacle line"
+        if p["edge"] < OVER_EDGE:
+            return f"Over under {OVER_EDGE:g}% edge"
     if mk in COMBO and p["edge"] < COMBO_MIN:
         return f"combo prop under {COMBO_MIN:g}% edge"
     if lg.get("side") == "Over" and not ladder and p["edge"] < OVER_MIN:
@@ -575,8 +585,9 @@ def collect(now):
             continue
         edge = v["value"]
         if LOOSE:
-            # no sharp line needed, but don't top up with a bet Pinnacle/FanDuel clearly price against
-            if v.get("msrc") in SHARP_SRC and v.get("mkt") and (v["price"] * v["mkt"] - 1) * 100 < LOOSE_SHARP_MIN:
+            # top-ups need a Pinnacle/FanDuel line too (consensus-only bets had no edge) and can't be priced against it
+            if v.get("msrc") not in SHARP_SRC or not v.get("mkt") \
+                    or (v["price"] * v["mkt"] - 1) * 100 < LOOSE_SHARP_MIN:
                 continue
         elif SHARP_ONLY and v.get("sk") in SHARP_EXEMPT and v.get("msrc") not in SHARP_SRC:
             if edge < EXEMPT_MIN:
@@ -928,7 +939,7 @@ def race_morning(now, state):
 
 LOOSE = False   # set only while the founder top-up gathers candidates
 LOOSE_MIN = float(os.environ.get("FOUNDER_LOOSE_MIN", "2"))          # top-up: min % value v the Aussie market
-LOOSE_SHARP_MIN = float(os.environ.get("FOUNDER_LOOSE_SHARP", "-3"))  # top-up: skip if this far below the sharp line
+LOOSE_SHARP_MIN = float(os.environ.get("FOUNDER_LOOSE_SHARP", "0"))  # top-up: skip if below the sharp line
 FOUNDER_MIN = int(os.environ.get("FOUNDER_MIN", "2"))            # founders get at least this many props a day
 FOUNDER_FLOOR_HOUR = int(os.environ.get("FOUNDER_FLOOR_HOUR", "7"))   # Melbourne: top up from 10am if short
 
