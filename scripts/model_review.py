@@ -339,8 +339,13 @@ def add_ideas(st, bets, skips, now):
     return added, looked, None
 
 
-def report(st, added, looked, err, probs, bets, now):
+def report(st, added, looked, err, probs, bets, skips, now):
     wk = score([b for b in bets if now - _dt(b["start"]) < timedelta(days=7)])
+    for r in st["rules"]:   # the reason is stored with its numbers stripped: show a real example of it instead
+        if r["type"] == "loosen":
+            ex = [b["why"] for b in skips if reason(b.get("why")) == r["rule"]["reason"]]
+            if ex:
+                r["name"] = f'the "{ex[-1]}" skip rule'
     L = [f"Last 7 days: {txt(wk)}"]
     if probs:
         L += ["", "🔧 Broken:"] + [f"• {p}" for p in probs]
@@ -355,7 +360,7 @@ def report(st, added, looked, err, probs, bets, now):
     trial = [r for r in st["rules"] if r["status"] == "trial"]
     if trial:
         L += ["", "🧪 Testing in the background (alerts unchanged):"]
-        L += [f"• {r['id']}: {r['name']} · {txt(r['trial'], r['type'] == 'loosen') if r not in added else 'new, before trial ' + txt(r['newer'], r['type'] == 'loosen')}" for r in trial]
+        L += [f"• {r['id']}: {'loosening ' if r['type'] == 'loosen' else ''}{r['name']} · {txt(r['trial'], r['type'] == 'loosen') if r not in added else 'new, before trial ' + txt(r['newer'], r['type'] == 'loosen')}" for r in trial]
     live = [r for r in st["rules"] if r["status"] == "live"]
     if live:
         L += ["", "✅ Live rules:"]
@@ -405,7 +410,7 @@ def main():
             if r["status"] == "live":
                 r["blocked"] = score([b for b in log.get("skips") or [] if b.get("closed") and str(b.get("why") or "").startswith(f"model review {r['id']} ")])
         added, looked, err = add_ideas(st, bets, skips, now)
-        lines = report(st, added, looked, err, feed_problems(log, bet_log.load_data(), now, bet_log.OUT), bets, now)
+        lines = report(st, added, looked, err, feed_problems(log, bet_log.load_data(), now, bet_log.OUT), bets, skips, now)
         print("\n".join(lines))
         topic = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("NTFY_TOPIC", ""))
         if topic:
