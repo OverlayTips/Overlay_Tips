@@ -103,6 +103,32 @@ def nfl_outs():
         return {}
 
 
+def nfl_questionable():
+    """Names of NFL players listed questionable and not yet confirmed active (nfl_alerts.py)."""
+    try:
+        with open(NFL_STATE) as f:
+            return (json.load(f) or {}).get("q") or []
+    except Exception:
+        return []
+
+
+def nfl_availability(overlays, outs, ques):
+    """NFL player props: drop out / doubtful / inactive players, flag questionable ones "Q" (half stake)."""
+    from player_stats import norm
+    gone, q = {norm(n) for n in outs or ()}, {norm(n) for n in ques or ()}
+    keep = []
+    for o in overlays:
+        if o.get("sport_key") == "americanfootball_nfl" and o.get("desc"):
+            k = norm(o["desc"])
+            if k in gone:
+                print(f"dropped (out / doubtful / inactive): {o['pick']}")
+                continue
+            if k in q:
+                o["inj"] = "Q"
+        keep.append(o)
+    return keep
+
+
 def injury_sig():
     """Fingerprint of the NBA injury report + confirmed lineups, so a change re-pulls tonight's NBA props
     straight away (that's exactly when the bookies' prices go stale)."""
@@ -676,6 +702,10 @@ def main():
                         o["inj"] = a["flag"]
                 keep.append(o)
             summary["overlays"] = keep
+        try:   # NFL player props: same idea, from the NFL designations + inactives
+            summary["overlays"] = nfl_availability(summary["overlays"], nfl_outs(), nfl_questionable())
+        except Exception as e:
+            print(f"::warning::NFL availability check failed: {type(e).__name__} {e}")
         try:   # the case for each overlay (writeup.py): full write-up for NBA/NBL props, short one otherwise
             import writeup
             sbs = {"basketball_nba": stats.get("nba") or {}, "basketball_nbl": stats.get("nbl") or {},
