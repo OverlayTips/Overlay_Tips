@@ -614,6 +614,13 @@ def main():
                     it["why"] = writeup.writeup(it)
         except Exception as e:
             print("write-ups failed:", type(e).__name__, e)
+        try:   # NBL box scores stopped updating (e.g. API-Sports plan lapsed): value_alerts.py holds NBL props till they're back
+            nu = (stats.get("nbl") or {}).get("updated")
+            if nu and (NOW - datetime.fromisoformat(str(nu).replace("Z", "+00:00"))).total_seconds() > 24 * 3600:
+                hj["stale"] = {"basketball_nbl": nu}
+                print(f"::warning::NBL stats haven't updated since {nu}: NBL prop alerts are off")
+        except Exception as e:
+            print("NBL stale check failed:", type(e).__name__, e)
         with open(os.path.join(OUT, "hot.json"), "w") as f:
             json.dump(hj, f, separators=(",", ":"))
         print(f"hot stats: {len(hj['items'])} props")

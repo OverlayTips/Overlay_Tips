@@ -29,6 +29,9 @@ SHARP_ONLY = os.environ.get("SHARP_ONLY", "1") != "0"
 # These alert against the Aussie market instead, on a higher bar; the bet log's CLV mutes still police them.
 SHARP_EXEMPT = {x.strip() for x in os.environ.get("SHARP_EXEMPT", "basketball_nbl").split(",") if x.strip()}
 EXEMPT_MIN = float(os.environ.get("EXEMPT_MIN", "6.0"))
+# NBL game bets (H2H / line / total) went 4-8, -13.1u to 25 Dec 2026: off until switched back on (NBL_GAMES=1)
+NBL_GAMES = os.environ.get("NBL_GAMES", "0") == "1"
+STALE_STATS = {}   # {sport_key: last good update}, from hot.json: leagues whose box scores stopped coming in
 SHARP_NAME = {"pin": "Pinnacle", "fd": "FanDuel"}
 REALERT_PRICE = 0.05   # same pick alerts again only when the price is up this much (or the edge is up 3+ points)
 MAX_PRICE = float(os.environ.get("MAX_PRICE", "3.5"))   # sports bets over this price never alert (racing exempt); Kelly staking already shrinks longer-odds stakes
@@ -36,6 +39,7 @@ DISCORD = SITE + "/discord.html"
 NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "2"))   # late news check (Google search via Gemini): founder picks + alerts staked this big
 GEMINI_HOLD_PROPS = os.environ.get("GEMINI_HOLD_PROPS", "0") == "1"   # Gemini PASS on a prop: hold it (1) or just flag it (0)
 GEMINI_PER_DAY = int(os.environ.get("GEMINI_PER_DAY", "200"))   # Gemini calls a day from the alerts (free tier cap is per day)
+BOTH_PASS_SILENT = os.environ.get("BOTH_PASS_SILENT", "1") != "0"   # Gemini AND Claude end on PASS: no alert to anyone, just logged
 CLAUDE_PER_DAY = int(os.environ.get("CLAUDE_PER_DAY", "150"))   # Claude debate calls a day (caps the Anthropic bill)
 MIN_FORM = float(os.environ.get("MIN_FORM", "0.6"))   # player props: he must have landed this side in 60%+ of his last 15
 MIN_FORM_GAMES = 3
@@ -213,6 +217,11 @@ def refine(p, form=None, ladder=False):
         if (sm.get("pct") or 0) <= -DRIFT_PCT:
             return f"news pick but the line's drifting away ({sm['pct']:+.1f}%)"
         return None if p["edge"] >= NEWS_ALERT_MIN else f"news pick under {NEWS_ALERT_MIN:g}%"
+    sk = str(lg.get("sport_key") or "")
+    if lg.get("desc") and sk in STALE_STATS:   # form off old games isn't form (Dec 2026: NBL logs froze for 2 weeks)
+        return f"player stats out of date (last updated {str(STALE_STATS[sk])[:10]})"
+    if sk == "basketball_nbl" and not lg.get("desc") and not NBL_GAMES:
+        return "NBL game market (losing market)"
     why = clv_rules(p)
     if why:
         return why
@@ -534,6 +543,8 @@ SKIPS = []   # (pick, reason) the rules turned down this run: logged so the bet 
 def collect(now):
     out = []
     hot = load(os.path.join(OUT, "hot.json"), {})
+    STALE_STATS.clear()
+    STALE_STATS.update(hot.get("stale") or {})
     teams = team_map(hot)
     for v in hot.get("news") or []:   # news edge: teammate just ruled out, books not caught up (hot.py)
         n = v.get("news") or {}
@@ -765,6 +776,8 @@ def bet_of_day(now, state):
         for p in collect(now):
             if not p.get("log") or not p.get("start") or not (1.55 <= p["price"] <= 3.2) or p["edge"] < 3:
                 continue
+            if (state.get(p["key"]) or state.get(same_bet(p) or "") or {}).get("silent"):   # both AIs said PASS
+                continue
             try:
                 mins = (datetime.fromisoformat(p["start"].replace("Z", "+00:00")) - now).total_seconds() / 60
             except ValueError:
@@ -962,6 +975,8 @@ def founder_floor(now, state, mute):
         lg = p.get("log") or {}
         if not lg.get("desc") or p.get("emoji") in ("🏇", "🐕") or not p.get("start") or not (1.5 <= p["price"] <= 3.5):
             continue
+        if (state.get(p["key"]) or state.get(same_bet(p) or "") or {}).get("silent"):   # both AIs said PASS
+            continue
         if p["key"] in f["keys"] or founder_ok(p):   # a founder_ok bet goes out through the normal alert
             continue
         if mute and lg.get("sport_key"):
@@ -1073,7 +1088,7 @@ def main():
         cleared = "⚠️" in old.get("tag", "") if old else False   # was questionable, now isn't
         if old and p["edge"] < old["edge"] + 3 and p["price"] < old["price"] + REALERT_PRICE and not (cleared and "⚠️" not in p["tag"]):
             continue
-        p["again"] = bool(old)
+        p["again"] = bool(old) and not old.get("silent")   # never sent before = not a "better price"
         p["ck"] = ck
         lgx = p.get("log") or {}
         if lgx.get("desc") and lgx.get("side") in ("Over", "Under") and p.get("game") and p.get("start"):
@@ -1168,6 +1183,12 @@ def main():
             # its PASS is a flag only now (GEMINI_HOLD_PROPS=1 brings the hold back). Racing PASS still holds.
             p["held"] = (p.get("gem") or {}).get("verdict") == "pass" \
                 or (GEMINI_HOLD_PROPS and ((p.get("da") or {}).get("ai") or {}).get("verdict") == "pass")
+            if BOTH_PASS_SILENT and ((p.get("da") or {}).get("debate") or {}).get("final") == "pass":
+                # logged as held (graded, not in the public record), so we can see if skipping these was right
+                p["held"] = p["silent"] = True
+                print(f"silent (Gemini and Claude both PASS): {p['sel']}")
+                sent.append(p)
+                continue
             if p["held"]:
                 print(f"held from Discord (Gemini PASS): {p['sel']}")
                 if TOPIC and _push(TOPIC, "🙈 Held (Gemini PASS) · " + title, lines, click=SITE + "/odds.html", actions=acts):
@@ -1205,6 +1226,7 @@ def main():
         for p in sent:
             state[p["key"]] = {"edge": p["edge"], "price": p["price"], "tag": p["tag"], "at": now.isoformat(),
                                **({"gem": p["gem"]["verdict"]} if p.get("gem") else {}),   # racing: Gemini's call, graded by racing_log.py
+                               **({"silent": True} if p.get("silent") else {}),   # both AIs PASS: nobody was alerted
                                **({"held": True} if p.get("held") else {})}   # Gemini PASS: not posted to Discord
             if p.get("ck"):
                 state[p["ck"]] = state[p["key"]]
@@ -1253,8 +1275,10 @@ def main():
         print(f"::warning::arb alerts failed: {e}")
     # every update: a short status ping to Jayden's own channel only (UPDATE_PING=1), even when nothing is new
     # only when something changed: new value bets or new arbs (no repeat "nothing new" pings)
+    new = [p for p in new if not p.get("silent")]
     if os.environ.get("UPDATE_PING") == "1" and TOPIC and (new or arb_sent):
-        allv = sorted(collect(now), key=lambda x: -x["edge"])
+        allv = sorted((p for p in collect(now) if not (state.get(p["key"]) or state.get(same_bet(p) or "") or {}).get("silent")),
+                      key=lambda x: -x["edge"])
         when = datetime.now(SYD).strftime("%-I:%M%p").lower()
         lines = [f"{len(allv)} value bets live · {len(new)} new this update" + (f" · {arb_sent} new arbs" if arb_sent else ""),
                  f"Best Betfair arb right now: {BEST_ARB:.2f}%" if BEST_ARB is not None else "No Betfair arbs right now"]
