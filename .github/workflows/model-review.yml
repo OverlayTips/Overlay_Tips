@@ -1,0 +1,68 @@
+name: Model review
+
+# Mondays about 9:40am Melbourne: Claude looks for losing pockets in the bet log, tests them on bets it wasn't shown,
+# trials the survivors in the background and pushes a summary to Jayden (scripts/model_review.py).
+# Nothing stops alerting without his yes: Run workflow with approve = R3 (or reject / lift).
+on:
+  schedule:
+    - cron: "41 22 * * 0"
+    - cron: "23 2 * * 1"   # backup for a missed first run (does nothing if the week's already done)
+  workflow_dispatch:
+    inputs:
+      approve:
+        description: "Rule id to switch on (e.g. R3)"
+        default: ""
+      reject:
+        description: "Rule id to throw out"
+        default: ""
+      lift:
+        description: "Live rule id to switch off"
+        default: ""
+      force:
+        description: "Review again even if this week's is done"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: model-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Load the bet log and the review's own state
+        run: |
+          git fetch -q --depth=1 origin odds-data && git worktree add -q odds-data FETCH_HEAD
+          mkdir -p model-review
+          # only "branch doesn't exist yet" may start blank: a failed fetch must not wipe the rules
+          if [ -n "$(git ls-remote --heads origin model-review)" ]; then
+            git fetch -q --depth=1 origin model-review
+            git show FETCH_HEAD:review.json > model-review/review.json
+          fi
+      - name: Review
+        env:
+          ODDS_ALERTS_KEY: ${{ secrets.ODDS_ALERTS_KEY }}
+          ODDS_PAGE_PASSWORD: ${{ secrets.ODDS_PAGE_PASSWORD }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          APPROVE: ${{ inputs.approve }}
+          REJECT: ${{ inputs.reject }}
+          LIFT: ${{ inputs.lift }}
+          FORCE: ${{ inputs.force && '1' || '' }}
+        run: |
+          pip install -q cryptography
+          python scripts/model_review.py
+      - name: Save
+        run: |
+          cd model-review && git init -q -b model-review
+          git config user.name odds-bot && git config user.email odds-bot@users.noreply.github.com
+          git add review.json && git commit -qm "Model review $(date -u +%FT%TZ)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" model-review:model-review

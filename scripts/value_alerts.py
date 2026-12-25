@@ -222,6 +222,9 @@ def refine(p, form=None, ladder=False):
         return f"player stats out of date (last updated {str(STALE_STATS[sk])[:10]})"
     if sk == "basketball_nbl" and not lg.get("desc") and not NBL_GAMES:
         return "NBL game market (losing market)"
+    st, rid = review_rule(p)
+    if st == "live":   # weekly model review rule Jayden said yes to
+        return f"model review {rid} (approved rule)"
     why = clv_rules(p)
     if why:
         return why
@@ -342,12 +345,23 @@ def stake(edge_pct, price):
     return max(0.5, min(3.0, round(BANK_UNITS * k / 4 * 2) / 2))
 
 
+def review_rule(p):
+    """(status, id) from the weekly model review: 'live' = blocked, 'ready' = half stake till Jayden answers."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import model_review
+        return model_review.verdict(p)
+    except Exception as e:
+        print(f"::warning::model review: {e}")
+        return None, None
+
+
 def pstake(p):
     """Stake for an alert: half size (min 0.5U) when the player is questionable or game-time, or when it's the
     second prop on the same side of the same game (two Unders or two Overs in one game win and lose together)."""
     u = stake(p["edge"], p["price"]) * bucket_mult(p)
     u = max(0.5, min(3.0, round(u * 2) / 2))
-    return max(0.5, round(u / 2 * 2) / 2) if "⚠️" in (p.get("tag") or "") or p.get("corr") else u
+    return max(0.5, round(u / 2 * 2) / 2) if "⚠️" in (p.get("tag") or "") or p.get("corr") or review_rule(p)[0] == "ready" else u
 
 
 # Record to 13 Dec (912 bets): Unders beat the close 81% (CLV +4.2%), Overs 48% (+0.4%); Pinnacle-priced 75% (+3.4%);
