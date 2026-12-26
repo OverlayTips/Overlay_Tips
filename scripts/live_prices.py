@@ -3,6 +3,8 @@ message, so the write-up isn't touched) that's edited after every odds update un
 bookie's current price on that exact selection (player, market, side, line), how each moved since the alert, and
 whether it's still value against the fair price we alerted on. At the start it locks: "Closed at the start".
 
+Player props also get a second embed, "The numbers" (detail.py): game log, hit rates, minutes, matchup, injuries.
+
 value_alerts.py records each posted alert message (live_msgs.json, encrypted with ODDS_ALERTS_KEY, since the branch is
 public and these are members' bets); this script reads the fresh odds (data.json, same as bet_log.py) and edits them.
 Run right after value_alerts.py in the odds workflow (every 5 min daytime, 15 overnight; props re-pull every 30 min).
@@ -53,18 +55,26 @@ def add(p, msgs):
     lg = p.get("log") or {}
     if not (KEY and msgs and lg.get("ev") and lg.get("mk") and lg.get("side") and p.get("start")):
         return
+    extra = {}
+    try:   # what the AIs said, for the image card (alert_card.py)
+        import alert_card, value_alerts
+        extra = {"ai": alert_card.ai(p), "stake": value_alerts.pstake(p)}
+    except Exception as e:
+        print(f"::notice::live prices: no AI calls kept for the card ({type(e).__name__} {e})")
     items = load()
     rid = f"{p['key']}|{p['start']}"
     ids = [[m["channel_id"], m["id"]] for m in msgs if isinstance(m, dict) and m.get("id")]
     old = next((x for x in items if x["id"] == rid), None)
     if old:   # re-alert (better price): track the new messages too, start from the new price
         old["msgs"] += [i for i in ids if i not in old["msgs"]]
-        old.update(price=p["price"], book=p["book"])
+        if not p.get("da"):   # a re-post without its own AI review keeps the first one
+            extra.pop("ai", None)
+        old.update(price=p["price"], book=p["book"], repriced=datetime.now(timezone.utc).isoformat(), **extra)
     else:
         items.append({"id": rid, "msgs": ids, "sel": p.get("sel", ""), "ev": lg["ev"], "mk": lg["mk"],
                       "desc": lg.get("desc") or "", "side": lg["side"], "point": lg.get("point"),
                       "fair": lg.get("fair"), "price": p["price"], "book": p["book"], "start": p["start"],
-                      "at": datetime.now(timezone.utc).isoformat(), "seen": {}, "h": None})
+                      "at": datetime.now(timezone.utc).isoformat(), "seen": {}, "h": None, **extra})
     save(items)
 
 
@@ -166,11 +176,17 @@ def embed(it, now_px, now, final=False, mv=None):
     return {"title": title, "description": head + "\n\n" + "\n".join(lines), "color": colour, "footer": {"text": foot[:2000]}}
 
 
-def edit(it, emb):
+def edit(it, embs):
     ok = False
     for cid, mid in list(it["msgs"]):
         try:
-            discord_post._call("PATCH", f"/channels/{cid}/messages/{mid}", {"embeds": [emb]})
+            try:
+                discord_post._call("PATCH", f"/channels/{cid}/messages/{mid}", {"embeds": embs})
+            except Exception as e:
+                if len(embs) < 2 or "400" not in str(e):
+                    raise
+                print(f"::warning::live prices: Discord turned down the numbers card on {mid}, sending prices only")
+                discord_post._call("PATCH", f"/channels/{cid}/messages/{mid}", {"embeds": embs[:1]})
             ok = True
         except Exception as e:
             if "404" in str(e):   # message deleted: stop tracking it
@@ -197,6 +213,18 @@ def main():
     if not evs:
         print("live prices: no odds data this run")
         return
+    lineups = {}
+    try:   # NBA lineups + injury report (nba_alerts.py), for the numbers card
+        with open(os.environ.get("LINEUPS", "lineups-data/lineups.json")) as f:
+            lineups = json.load(f)
+    except Exception as e:
+        print(f"::notice::live prices: no lineups for the numbers card ({type(e).__name__})")
+    record = {}
+    try:   # settled bets, for the AI record on the image card
+        with open(os.path.join(OUT, "record.json")) as f:
+            record = json.load(f)
+    except Exception as e:
+        print(f"::notice::live prices: no record for the card ({type(e).__name__})")
     now, keep, edited = datetime.now(timezone.utc), [], 0
     for it in items:
         start = _parse(it["start"])
@@ -234,12 +262,25 @@ def main():
                 except Exception as e:
                     print(f"::notice::live prices: line-move push failed: {e}")
         emb = embed(it, px, now, final, mv)
-        h = hashlib.sha1(json.dumps([emb["description"], emb["title"]], sort_keys=True).encode()).hexdigest()[:10]
+        if not final:   # the numbers behind it (detail.py); at the start it stays as it was
+            try:
+                import detail
+                it["card"] = detail.card(data, it, lineups) or it.get("card")
+            except Exception as e:
+                print(f"::warning::numbers card failed for {it.get('sel')}: {type(e).__name__} {e}")
+        embs = [emb] + ([it["card"]] if it.get("card") else [])   # an edit replaces every embed, so always send both
+        h = hashlib.sha1(json.dumps([[e["description"], e["title"]] for e in embs], sort_keys=True).encode()).hexdigest()[:10]
         stale = now - _parse(it.get("t") or it["at"]) >= timedelta(minutes=15)   # keep "Updated" fresh even when nothing moved
         if h != it.get("h") or final or stale:
-            if edit(it, emb):
+            if edit(it, embs):
                 edited += 1
             it["h"], it["t"] = h, now.isoformat()
+        if not final:   # the image card, once per message (off unless ALERT_CARDS=1)
+            try:
+                import alert_card
+                alert_card.attach(it, data, lineups, record)
+            except Exception as e:
+                print(f"::warning::alert card: {type(e).__name__} {e}")
         if px:
             it["seen"] = {k: v[0] for k, v in px.items()}
         if final:
