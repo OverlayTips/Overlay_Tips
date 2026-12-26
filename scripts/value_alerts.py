@@ -290,6 +290,16 @@ def alert_tier(p):
     return ("founder" if founder_ok(p) else "core") if prop else "vip"
 
 
+def one_para(p, lines):
+    """The alert as one paragraph for Discord (alert_text.py); the old layout if that fails or it isn't a player prop."""
+    try:
+        import alert_text
+        return alert_text.para(p, lines) or lines
+    except Exception as e:
+        print(f"::warning::one-paragraph alert failed, old layout used: {type(e).__name__} {e}")
+        return lines
+
+
 def app_push(cat, title, lines, url, min_tier, full=None, thread=None, sent=None):
     """Members' app alerts (web push, scripts/web_push.py), next to the ntfy channels, plus the matching
     Discord channel (scripts/discord_post.py). Discord gets `full` (the whole write-up) when given, since
@@ -1019,7 +1029,7 @@ def founder_floor(now, state, mute):
         try:
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import discord_post
-            msg = discord_post.send("founder-picks", title, lines, p.get("add") or SITE + "/odds.html")
+            msg = discord_post.send("founder-picks", title, one_para(p, lines), p.get("add") or SITE + "/odds.html")
             if not msg:
                 continue
         except Exception as e:
@@ -1218,7 +1228,7 @@ def main():
             why = (p.get("why") or [""])[0].split("\n\n")
             app_push(cat, title, lines[:2] + [w for w in why if w.startswith(("📈", "✅", "🤖"))][:2] or lines[:3],
                      (p.get("add") or SITE + "/odds.html"), alert_tier(p),
-                     full=lines[:2] + [w for w in why if w.strip()], thread=th, sent=(posted := []))
+                     full=one_para(p, lines[:2] + [w for w in why if w.strip()]), thread=th, sent=(posted := []))
             try:   # live prices panel on those Discord messages (live_prices.py edits it every odds update)
                 import live_prices
                 live_prices.add(p, posted)
