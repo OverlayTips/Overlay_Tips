@@ -7,7 +7,7 @@ Every number comes from our own stats, odds or bet log. Anything we don't have i
 "confidence" (they don't give one), and the AI record is counted from settled bets. Display only.
 Drawn with the Chrome that's already on GitHub's runners (CHROME env to override); no Chrome = no card.
 """
-import html, json, os, shutil, subprocess, tempfile, urllib.request, uuid
+import html, json, os, shutil, subprocess, tempfile, time, urllib.error, urllib.request, uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -17,8 +17,15 @@ from writeup import _ord, POS
 
 ROOT = Path(__file__).resolve().parent.parent
 MEL = ZoneInfo("Australia/Melbourne")
-MAX_PER_RUN = int(os.environ.get("CARDS_PER_RUN", "12"))   # keeps the odds run quick
-_done = 0
+MAX_PER_RUN = int(os.environ.get("CARDS_PER_RUN", "6"))   # keeps the odds run quick
+MAX_WAIT = 60   # seconds a run may spend waiting on Discord's rate limit; the rest of the cards go next run
+_done, _waited = 0, 0.0
+
+
+class Busy(Exception):
+    """Discord's rate limit: not the card's fault, so it isn't counted as a failure."""
+
+
 _avg = lambda xs: sum(xs) / len(xs)
 _t = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))
 
@@ -212,15 +219,31 @@ def upload(cid, mid, png):
         + png + f"\r\n--{b}--\r\n".encode()
     req = urllib.request.Request(f"{discord_post.API}/channels/{cid}/messages/{mid}", method="PATCH", data=body, headers={
         "Authorization": f"Bot {discord_post.TOKEN}", "Content-Type": f"multipart/form-data; boundary={b}", "User-Agent": "DiscordBot (https://overlay.tips, 1.0)"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        r.read()
+    global _waited
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                r.read()
+            return
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            try:
+                wait = float(json.loads(e.read() or b"{}").get("retry_after") or 0)
+            except Exception:
+                wait = 0
+            wait = max(wait, float(e.headers.get("Retry-After") or 1)) + 0.5
+            if _waited + wait > MAX_WAIT:
+                raise Busy(f"Discord wants a {wait:.0f}s wait")
+            _waited += wait
+            time.sleep(wait)
 
 
 def attach(it, data, lineups, record):
     """One card per posted message. Never raises: a card problem can't touch the alert or its prices."""
     global _done
     todo = [m for m in it.get("msgs") or [] if m[1] not in (it.get("carded") or [])]
-    if not todo or _done >= MAX_PER_RUN or it.get("card_fails", 0) >= 3 or os.environ.get("ALERT_CARDS") != "1":
+    if not todo or _done >= MAX_PER_RUN or it.get("card_errs", 0) >= 3 or os.environ.get("ALERT_CARDS") != "1":
         return
     try:
         d = facts(data, it, lineups, record)
@@ -234,6 +257,10 @@ def attach(it, data, lineups, record):
         for cid, mid in todo:
             upload(cid, mid, png)
             it.setdefault("carded", []).append(mid)
+        print(f"alert card posted: {it.get('sel')} ({len(todo)} message{'s' if len(todo) > 1 else ''})")
+    except Busy as e:
+        _done = MAX_PER_RUN   # stop for this run, pick up where we left off on the next one
+        print(f"alert cards: {e}, carrying on next run")
     except Exception as e:
-        it["card_fails"] = it.get("card_fails", 0) + 1
+        it["card_errs"] = it.get("card_errs", 0) + 1
         print(f"::warning::alert card failed for {it.get('sel')}: {type(e).__name__} {e}")
