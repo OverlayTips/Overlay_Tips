@@ -120,6 +120,15 @@ jobs:
           DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
         run: python scripts/bet_log.py
 
+      - name: NBA alt lines test (background only, never alerts; one summary at the end)
+        if: env.RUN == 'true' && env.PW_SET == 'true'
+        continue-on-error: true
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          ODDS_ALERTS_KEY: ${{ secrets.ODDS_ALERTS_KEY }}
+          ODDS_PAGE_PASSWORD: ${{ secrets.ODDS_PAGE_PASSWORD }}
+        run: python scripts/alt_test.py
+
       - name: Discord roles (members' roles follow their plan)
         if: env.RUN == 'true'
         continue-on-error: true
@@ -172,6 +181,7 @@ jobs:
           if [ -f alerted.json ]; then cp alerted.json .git-tmp/; fi   # value alerts already sent
           if [ -f live_msgs.json ]; then cp live_msgs.json .git-tmp/; fi   # Discord alerts getting live prices (encrypted)
           if [ -f bet_log.json ]; then cp bet_log.json .git-tmp/; fi   # tracker's own bet log (encrypted)
+          if [ -f alt_log.json ]; then cp alt_log.json .git-tmp/; fi   # NBA alt lines test (encrypted)
           if [ -f record.json ]; then cp record.json .git-tmp/; fi     # public Tracker record page (started bets only)
           if [ -f racing_log.json ]; then cp racing_log.json .git-tmp/; fi         # racing picks log (encrypted)
           if [ -f racing_record.json ]; then cp racing_record.json .git-tmp/; fi   # public Racing record (past races only)
