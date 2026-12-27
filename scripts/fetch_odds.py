@@ -628,6 +628,11 @@ def main():
                     it["why"] = writeup.writeup(it)
         except Exception as e:
             print("write-ups failed:", type(e).__name__, e)
+        try:   # who's out or in doubt on his team, and how he goes without them (value_alerts.py holds props on it)
+            import teammates
+            print(f"teammates: checked {sum(teammates.annotate(hj.get(k), stats.get('nba') or {}, avail) for k in ('value', 'news'))} hot props")
+        except Exception as e:
+            print(f"::warning::teammate check (hot) failed: {type(e).__name__} {e}")
         try:   # NBL box scores stopped updating (e.g. API-Sports plan lapsed): value_alerts.py holds NBL props till they're back
             nu = (stats.get("nbl") or {}).get("updated")
             if nu and (NOW - datetime.fromisoformat(str(nu).replace("Z", "+00:00"))).total_seconds() > 24 * 3600:
@@ -742,6 +747,11 @@ def main():
                     o["why"] += "\n\n🤖 Model: " + m["why"]
         except Exception as e:
             print("overlay write-ups failed:", type(e).__name__, e)
+        try:   # same teammate check for the odds-tracker props
+            import teammates
+            print(f"teammates: checked {teammates.annotate(summary['overlays'], stats.get('nba') or {}, avail)} odds-tracker props")
+        except Exception as e:
+            print(f"::warning::teammate check (overlays) failed: {type(e).__name__} {e}")
         try:   # racing value: Betfair back price over the Hub's rated price (needs a fresh racing upload)
             summary["racing_value"] = betfair_models.racing_value(rratings, racing, NOW)
             summary["race_tops"] = betfair_models.racing_tops(rratings, NOW)

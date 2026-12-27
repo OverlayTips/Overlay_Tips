@@ -30,7 +30,7 @@ iso = lambda t: t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 def bet(i, game="G1", sk=NBA, side="Over", src="hot-pin", edge=8, tag="", steam=False):
     return {"key": f"hot|{i}", "sel": f"Player {i} {side}", "game": game, "lg": "NFL" if sk == NFL else "NBA",
             "start": iso(datetime.now(timezone.utc) + timedelta(hours=5)), "price": 1.9, "book": "TAB", "edge": edge, "tag": tag,
-            "emoji": "x", "sub": "", "add": "", "text": "", "why": [], "src_item": {"steam_test": steam, "l10": [8, 10]},
+            "emoji": "x", "sub": "", "add": "", "text": "", "why": [], "src_item": {"mates": {"ok": True}, "steam_test": steam, "l10": [8, 10]},
             "log": {"sport_key": sk, "ev": game, "desc": f"Player {i}", "mk": "player_points", "side": side, "point": 5.5, "src": src}}
 
 

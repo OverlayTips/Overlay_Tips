@@ -173,7 +173,7 @@ def reason(why):
 
 def usable_skip(b):   # these come back and alert later, or can't be judged on price
     w = str(b.get("why") or "")
-    return not w.startswith(("held till", "waiting for", "player stats out of date", "injury feed", "model review"))
+    return not w.startswith(("held till", "waiting for", "player stats out of date", "injury feed", "waiting on", "model review"))
 
 
 BANDS = {"edge": (0, 3, 4, 5, 6, 8, 10, 15, 99), "price": (1, 1.5, 1.7, 1.9, 2.1, 2.5, 3.6), "hrs": (0, 1, 3, 6, 12, 200)}

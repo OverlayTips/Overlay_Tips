@@ -224,7 +224,8 @@ def gemini(p, d):
         "Rules: use ONLY the data given (plus the news check below, if there is one). Don't invent injuries, news, "
         "quotes or stats that aren't in it. "
         "'l10' is his hit rate over the last 15 games, 'l5' last 5, 'vs' vs tonight's opponent, 'games' the game log "
-        "(newest first: date, opp, home/away, stat, minutes), 'mkt' the market's chance, 'prob' ours.\n"
+        "(newest first: date, opp, home/away, stat, minutes), 'mkt' the market's chance, 'prob' ours. 'mates' = main "
+        "teammates out or in doubt tonight; its 'wo' is this bet's [hits, games] without them.\n"
         "Our rule-based checks already raised these, so don't repeat them, find what they missed:\n"
         + "\n".join(f"- {t}" for t in d.get("points") or ["(nothing)"])
         + (f"\n\nLate news check (Google search): {d['news']['status']}: " + " ".join(d["news"]["points"])
@@ -295,7 +296,8 @@ def debate(p, d):
         "against the data: call out anything it got wrong, overstated or left out. Use ONLY the data given; don't "
         "invent injuries, news or stats. 'l10' is the hit rate over the last 15 games, 'l5' last 5, 'vs' vs tonight's "
         "opponent, 'games' the game log (newest first: date, opp, home/away, stat, minutes), 'mkt' the market's "
-        "chance, 'prob' ours, 'msrc' the sharp book the fair price came from.\n"
+        "chance, 'prob' ours, 'msrc' the sharp book the fair price came from, 'mates' main teammates out or in doubt "
+        "tonight (its 'wo' = this bet's [hits, games] without them).\n"
         "Judge this bet on its own data. Don't lean BACK or PASS by default, and don't pass an Over just because "
         "it's an Over.\n"
         "Then give YOUR honest call, BACK or PASS. If Gemini's case really is right, you can agree, but say why.\n"

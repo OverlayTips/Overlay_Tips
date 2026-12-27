@@ -117,6 +117,41 @@ def second_sharp(p):
     return None
 
 
+MATES_GATE = os.environ.get("MATES_GATE", "1") != "0"
+MATES_HOURS = float(os.environ.get("MATES_HOURS", "12"))   # no earlier than this, sharp moves included (EARLY_HOURS already holds the rest)
+MATES_GAMES = int(os.environ.get("MATES_GAMES", "5"))     # games without the missing teammates needed to judge him on
+
+
+def mates_rule(p):
+    """NBA props: why the teammate picture stops this one, or None. "waiting on" / "held till" = it comes back every run."""
+    lg, v = p.get("log") or {}, p.get("src_item") or {}
+    if not (MATES_GATE and lg.get("desc") and lg.get("sport_key") == "basketball_nba") or lg.get("src") == "news":
+        return None
+    m = v.get("mates")
+    if not m:   # couldn't check: only go once his lineup's confirmed
+        t, av = v.get("team") or (v.get("prop") or {}).get("team"), availability()
+        if t and av is not None and t in av.confirmed:
+            return None
+        # a dead injury feed is why: say so, so it sets off that warning
+        return feed_hold(lg["sport_key"], p.get("start")) or "waiting on teammate info (not available for him)"
+    if not m.get("ok"):
+        try:
+            hrs = (datetime.fromisoformat(p["start"].replace("Z", "+00:00")) - datetime.now(timezone.utc)).total_seconds() / 3600
+        except Exception:
+            hrs = 99
+        if hrs > MATES_HOURS:
+            return f"held till inside {MATES_HOURS:g}h, when the injury reports are in ({hrs:.0f}h out)"
+        if m.get("doubt"):
+            return "waiting on " + ", ".join(f"{x['n']} ({x['s']})" for x in m["doubt"])
+    if m.get("out"):
+        who, (h, n) = ", ".join(x["n"] for x in m["out"]), m.get("wo") or [0, 0]
+        if n < MATES_GAMES:
+            return f"waiting on more games without {who} ({n}, needs {MATES_GAMES})"
+        if h / n < MIN_FORM:
+            return f"doesn't land enough without a main teammate ({h}/{n} without {who})"
+    return None
+
+
 def clv_rules(p):
     """Why this pick fails the CLV rules, or None."""
     v, lg = p.get("src_item") or {}, p.get("log") or {}
@@ -141,9 +176,9 @@ def clv_rules(p):
             if e2 is None or e2 < MIN_VALUE:
                 return (f"{hrs:.0f}h out on {p['edge']:.1f}% (early lines need {EARLY_MIN:g}%, "
                         + ("or FanDuel agreeing)" if e2 is None else f"FanDuel only {e2:+.1f}%)"))
-    # NBA props wait for the team's confirmed starting lineup (most bad props are a minutes/role surprise).
-    # Fails open: no lineup feed, or a feed older than 3h, and the gate is skipped. LINEUP_GATE=0 turns it off.
-    if LINEUP_GATE and lg.get("desc") and lg.get("sport_key") == "basketball_nba" and v.get("team"):
+    # Old NBA gate (wait for the confirmed lineup), only used when mates_rule is switched off (MATES_GATE=0). It never saw
+    # odds-tracker props: they don't carry the team where it looks.
+    if LINEUP_GATE and not MATES_GATE and lg.get("desc") and lg.get("sport_key") == "basketball_nba" and v.get("team"):
         av = availability()
         if av is not None and v["team"] not in av.confirmed:
             return f"waiting for {v['team']}'s confirmed lineup"
@@ -322,7 +357,7 @@ def _bars(p, form=None, ladder=False):
         return f"model review {rid} (approved rule)"
     if PROPS_PIN_ONLY and lg.get("desc") and str(lg.get("src") or "").replace("hot-", "") == "fd":
         return "prop priced off FanDuel only (props need Pinnacle)"
-    why = clv_rules(p)
+    why = clv_rules(p) or mates_rule(p)
     if why:
         return why
     mk = str(lg.get("mk") or "").replace("_alternate", "")
