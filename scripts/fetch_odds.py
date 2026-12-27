@@ -153,6 +153,10 @@ SHARP_PROP_SPORTS = [x.strip() for x in os.environ.get(
 # Backup sharp book for props: FanDuel (sharp on US props) fills the fair price where Pinnacle has no line.
 # Asked for in the same call as Pinnacle (up to 10 bookies = 1 region of credits). Set PROP_BACKUP_BOOK="" to turn off.
 PROP_BACKUP_BOOK = os.environ.get("PROP_BACKUP_BOOK", "fanduel").strip()
+# Background test (scripts/exchange_test.py, Dec 2026): US exchange prices, asked for in the same call. Stored under
+# "xsharp", which only that test reads: they never set a fair price, an alert or a page. XSHARP_BOOKS="" turns it off.
+XSHARP_BOOKS = [x.strip() for x in os.environ.get("XSHARP_BOOKS", "novig,prophetx").split(",") if x.strip()]
+XSHARP_SPORTS = ("basketball_nba", "americanfootball_nfl")
 
 
 def sharp_for(sk, lst):
@@ -416,10 +420,20 @@ def main():
         data, n = fetch_props(api, sk, ev)
         prop_calls += n
         if data is not None and sharp_for(sk, SHARP_PROP_SPORTS) and not api.low():
-            books = ",".join(x for x in (SHARP_BOOK, PROP_BACKUP_BOOK) if x)
-            sd = api.try_get(f"props {books} {ev['home_team']}", f"/sports/{sk}/events/{ev['id']}/odds",
-                             bookmakers=books, markets=PROP_MARKETS[sk], oddsFormat="decimal", dateFormat="iso")
-            prop_calls += 1
+            base = [x for x in (SHARP_BOOK, PROP_BACKUP_BOOK) if x]
+            extra = XSHARP_BOOKS if sk in XSHARP_SPORTS else []
+            for bks in ([base + extra, base] if extra else [base]):   # call with the test books fails: ask again without them
+                books = ",".join(bks)
+                sd = api.try_get(f"props {books} {ev['home_team']}", f"/sports/{sk}/events/{ev['id']}/odds",
+                                 bookmakers=books, markets=PROP_MARKETS[sk], oddsFormat="decimal", dateFormat="iso")
+                prop_calls += 1
+                if sd is not None:
+                    break
+                if bks != base:
+                    XSHARP_BOOKS.clear()   # and leave them out for the rest of this run
+            xs = [b for b in (sd or {}).get("bookmakers", []) if b["key"] in extra]
+            if xs:
+                data["xsharp"] = xs
             sb = [b for b in (sd or {}).get("bookmakers", []) if b["key"] == SHARP_BOOK]
             if sb:
                 data["sharp"] = sb[0]
