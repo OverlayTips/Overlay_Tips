@@ -211,8 +211,99 @@ def availability():
     return _AVAIL[0]
 
 
+# Injury feeds: the jobs that write them only run part of the day (Sydney hours below, see nba-alerts.yml / nfl-alerts.yml),
+# so overnight an older file is normal. "Stale" = it missed FEED_MAX_H of the hours it should have been running.
+FEED_MAX_H = float(os.environ.get("FEED_MAX_H", "3"))   # 0 = check off
+FEED_WARN_MIN = float(os.environ.get("FEED_WARN_MIN", "15"))
+FEEDS = {"basketball_nba": ("NBA", os.environ.get("INJ_STATE", "alerts-state/state.json"), "updated", 6, 16),
+         "americanfootball_nfl": ("NFL", os.environ.get("NFL_STATE", "alerts-state/nfl_state.json"), "at", 3, 14)}
+FEED_HELD = {}   # {league: reason} for props held on it this run, so main() can warn Jayden
+
+
+def feed_stale(sk, now=None, start=None):
+    """Why this league's injury feed can't be trusted right now, or None."""
+    if not FEED_MAX_H or sk not in FEEDS:
+        return None
+    lg, path, field, opens, shuts = FEEDS[sk]
+    d = load(path, {})
+    ts = d.get(field) if isinstance(d, dict) else None
+    if not ts:
+        return f"injury feed missing ({lg})"
+    if sk == "basketball_nba" and not d.get("injuries"):   # someone's always hurt: a blank report is a failed download, not good news
+        return f"injury feed came back empty ({lg})"
+    try:
+        upd = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        upd = upd if upd.tzinfo else upd.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return f"injury feed has no readable time ({lg})"
+    now = now or datetime.now(timezone.utc)
+    if upd - now > timedelta(minutes=2):   # clocks differ by seconds, not minutes
+        return f"injury feed has a time in the future ({lg})"
+    syd = now.astimezone(ZoneInfo("Australia/Sydney"))
+    due = now   # when it should last have updated
+    awake = opens + 1 <= syd.hour < shuts   # +1h: GitHub often starts the first run late
+    if not awake and start:   # starts before the feed's back up (e.g. a 4am NBA matinee): no newer news is coming, so its real age counts
+        try:
+            wake = syd.replace(hour=opens, minute=0, second=0, microsecond=0) + timedelta(days=1 if syd.hour >= shuts else 0, hours=1)
+            awake = datetime.fromisoformat(str(start).replace("Z", "+00:00")) < wake
+        except ValueError:
+            pass
+    if not awake:   # asleep: judge it at last shut
+        shut = syd.replace(hour=shuts, minute=0, second=0, microsecond=0)
+        due = shut if syd >= shut else shut - timedelta(days=1)
+    if (due - upd).total_seconds() > FEED_MAX_H * 3600:
+        return f"injury feed out of date ({lg}, last updated {upd.astimezone(ZoneInfo('Australia/Melbourne')).strftime('%a %-I:%M%p').lower()})"
+    return None
+
+
+def feed_hold(sk, start=None):
+    """feed_stale for one prop, remembered for the warning if the feed's really down (2h+ into its day, not just a late
+    first run or a game that starts before the feed does, so nothing buzzes at 4am)."""
+    why = feed_stale(sk, start=start)
+    if why and FEEDS[sk][3] + 2 <= datetime.now(ZoneInfo("Australia/Sydney")).hour < FEEDS[sk][4]:
+        FEED_HELD[FEEDS[sk][0]] = why
+    return why
+
+
+def feed_warning(state, now):
+    """Push to Jayden's own channel when props have been held on a dead injury feed for FEED_WARN_MIN minutes (one missed
+    download fixes itself on the next run). Once a day per league."""
+    for k in [k for k in state if k.startswith("feedbad|") and k.split("|")[1] not in FEED_HELD]:
+        del state[k]   # it's back (or nothing's waiting on it): start the clock again next time
+    for lg, why in FEED_HELD.items():
+        fresh = {"since": now.isoformat(), "edge": 0, "price": 0, "tag": ""}
+        bad = state.get(f"feedbad|{lg}")
+        try:
+            if not timedelta(0) <= now - datetime.fromisoformat(bad["since"]) < timedelta(days=2):
+                bad = fresh
+        except Exception:   # first time, or a damaged entry: start the clock (a bad one must not silence the warning)
+            bad = fresh
+        bad["at"] = now.isoformat()
+        state[f"feedbad|{lg}"] = bad
+        k = f"feedwarn|{lg}|{now.astimezone(ZoneInfo('Australia/Melbourne')).date()}"
+        if k in state or not TOPIC or now - datetime.fromisoformat(bad["since"]) < timedelta(minutes=FEED_WARN_MIN):
+            continue
+        try:
+            ok = _push(TOPIC, f"🔧 {lg} props are on hold", [f"{why[0].upper() + why[1:]}. No {lg} prop alerts until it updates again.",
+                       f"Check the {lg} alerts job in GitHub Actions."], priority=4)
+        except Exception as e:   # timeout, no connection
+            print(f"::warning::{lg} feed warning not sent: {type(e).__name__} {e}")
+            ok = False
+        if not ok:
+            print(f"::warning::{lg} props are on hold and the warning push failed, trying again next run")
+        else:
+            state[k] = {"at": now.isoformat(), "edge": 0, "price": 0, "tag": ""}
+
+
 def refine(p, form=None, ladder=False):
-    """Why this pick misses the tighter bars, or None when it can alert."""
+    """Why this pick can't alert, or None. The injury feed goes last, so only props that would have gone out count as
+    held on it (and set off the warning). They come back every run, so they alert once the feed's updating again."""
+    lg = p.get("log") or {}
+    return _bars(p, form, ladder) or (feed_hold(str(lg.get("sport_key") or ""), p.get("start")) if lg.get("desc") else None)
+
+
+def _bars(p, form=None, ladder=False):
+    """Why this pick misses the tighter bars, or None."""
     lg = p.get("log") or {}
     if not lg:
         return None   # racing
@@ -638,6 +729,8 @@ def collect(now):
         except Exception:
             age = 99
         if age > NEWS_FRESH_H or started(v.get("start", ""), now) or (v.get("price") or 0) > MAX_PRICE:
+            continue
+        if feed_hold(str(v.get("sk") or ""), v.get("start")):
             continue
         if v.get("msrc") in SHARP_SRC:   # a sharp line exists now: the normal path judges it
             continue
@@ -1126,9 +1219,12 @@ def main():
         return
     state_path = os.path.join(OUT, "alerted.json")
     state = load(state_path, {})
+    if not isinstance(state, dict) or not all(isinstance(v, dict) for v in state.values()):   # damaged file: keep what's readable
+        print("::warning::alerted.json is damaged, dropping the unreadable entries")
+        state = {k: v for k, v in state.items() if isinstance(v, dict)} if isinstance(state, dict) else {}
     # forget anything older than 2 days
     cutoff = (now - timedelta(days=2)).isoformat()
-    state = {k: v for k, v in state.items() if v.get("at", "") >= cutoff}
+    state = {k: v for k, v in state.items() if str(v.get("at") or "") >= cutoff}
     try:   # Gemini extras (devil's advocate, news check, racing form) share a daily cap under the free tier
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import gemini
@@ -1373,6 +1469,10 @@ def main():
         founder_floor(now, state, mute)
     except Exception as e:
         print(f"::warning::founder top-up failed: {e}")
+    try:
+        feed_warning(state, now)
+    except Exception as e:
+        print(f"::warning::feed warning failed: {e}")
     arb_sent = 0
     try:
         arb_sent = send_arbs(state, now) or 0
