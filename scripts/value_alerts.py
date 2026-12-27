@@ -272,7 +272,8 @@ def refine(p, form=None, ladder=False):
 RACE_MIN = float(os.environ.get("RACE_MIN", "5"))   # racing: % over the market + model blend (betfair_models.racing_value)
 MAX_PER_PUSH = 6
 MAX_SINGLE = 10**6   # no limit: every new value bet gets its own notification
-BANK_UNITS = 100     # stake suggestion = quarter Kelly on a 100-unit bank, 0.5U to 3U
+BANK_UNITS = 100     # stake suggestion = quarter Kelly on a 100-unit bank, 0.5U to MAX_UNITS
+MAX_UNITS = float(os.environ.get("MAX_UNITS", "2"))   # biggest stake on any alert (was 3U to 28 Dec)
 
 
 GOOD_MATCHUP = ("matchup is on his side", "matchup is on the Under's side", "a good matchup for him", "which suits the Under")
@@ -376,7 +377,7 @@ def pstake(p):
     """Stake for an alert: half size (min 0.5U) when the player is questionable or game-time, or when it's the
     second prop on the same side of the same game (two Unders or two Overs in one game win and lose together)."""
     u = stake(p["edge"], p["price"]) * bucket_mult(p)
-    u = max(0.5, min(3.0, round(u * 2) / 2))
+    u = max(0.5, min(MAX_UNITS, round(u * 2) / 2))
     return max(0.5, round(u / 2 * 2) / 2) if "⚠️" in (p.get("tag") or "") or p.get("corr") or review_rule(p)[0] == "ready" else u
 
 
