@@ -36,7 +36,7 @@ SHARP_NAME = {"pin": "Pinnacle", "fd": "FanDuel"}
 REALERT_PRICE = 0.05   # same pick alerts again only when the price is up this much (or the edge is up 3+ points)
 MAX_PRICE = float(os.environ.get("MAX_PRICE", "3.5"))   # sports bets over this price never alert (racing exempt); Kelly staking already shrinks longer-odds stakes
 DISCORD = SITE + "/discord.html"
-NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "2"))   # late news check (Google search via Gemini): founder picks + alerts staked this big
+NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "1.5"))   # late news check (Google search via Gemini): founder picks + alerts staked this big
 GEMINI_HOLD_PROPS = os.environ.get("GEMINI_HOLD_PROPS", "0") == "1"   # Gemini PASS on a prop: hold it (1) or just flag it (0)
 GEMINI_PER_DAY = int(os.environ.get("GEMINI_PER_DAY", "200"))   # Gemini calls a day from the alerts (free tier cap is per day)
 BOTH_PASS_SILENT = os.environ.get("BOTH_PASS_SILENT", "1") != "0"   # Gemini AND Claude end on PASS: no alert to anyone, just logged
@@ -272,8 +272,17 @@ def refine(p, form=None, ladder=False):
 RACE_MIN = float(os.environ.get("RACE_MIN", "5"))   # racing: % over the market + model blend (betfair_models.racing_value)
 MAX_PER_PUSH = 6
 MAX_SINGLE = 10**6   # no limit: every new value bet gets its own notification
-BANK_UNITS = 100     # stake suggestion = quarter Kelly on a 100-unit bank, 0.5U to MAX_UNITS
-MAX_UNITS = float(os.environ.get("MAX_UNITS", "2"))   # biggest stake on any alert (was 3U to 28 Dec)
+# Flat staking from 28 Dec 2026: the bigger suggested stakes weren't earning more than 1U on everything (staked ROI 4.9% v
+# 5.3% flat over 1,203 bets). FLAT_STAKES=0 brings the old edge-sized (quarter Kelly) stakes back.
+FLAT_STAKES = os.environ.get("FLAT_STAKES", "1") != "0"
+BASE_UNITS = float(os.environ.get("BASE_UNITS", "1"))      # every alert
+MAX_UNITS = float(os.environ.get("MAX_UNITS", "1.5"))      # biggest stake on any alert: Pinnacle-priced sharp moves (3U to 28 Dec)
+NFL_UNITS = float(os.environ.get("NFL_UNITS", "0.5"))      # NFL is on probation until 100+ bets have a properly checked close
+GAME_CAP = float(os.environ.get("GAME_CAP", "2"))          # most units on one game (0 = off)
+# most units on one sport in one day (Melbourne), e.g. "americanfootball_nfl:6,basketball_nba:6". No entry = no cap
+SLATE_CAPS = {k.strip(): float(v) for k, _, v in (x.partition(":") for x in
+              os.environ.get("SLATE_CAPS", "americanfootball_nfl:6").split(",")) if k.strip() and v}
+BANK_UNITS = 100     # old staking: quarter Kelly on a 100-unit bank
 
 
 GOOD_MATCHUP = ("matchup is on his side", "matchup is on the Under's side", "a good matchup for him", "which suits the Under")
@@ -376,9 +385,53 @@ def review_rule(p):
 def pstake(p):
     """Stake for an alert: half size (min 0.5U) when the player is questionable or game-time, or when it's the
     second prop on the same side of the same game (two Unders or two Overs in one game win and lose together)."""
+    if p.get("u") is not None:   # already settled for this alert (cap_stake), so every message shows the same stake
+        return p["u"]
+    if FLAT_STAKES:
+        lg = p.get("log") or {}
+        if lg.get("sport_key") == "americanfootball_nfl":
+            return NFL_UNITS
+        half = "⚠️" in (p.get("tag") or "") or p.get("corr") or lg.get("src") == "news" or review_rule(p)[0] == "ready"
+        if half:
+            return max(0.5, BASE_UNITS / 2)
+        sharp = str(lg.get("src") or "").replace("hot-", "") == "pin" and steamed(p.get("src_item"))
+        return MAX_UNITS if sharp else min(BASE_UNITS, MAX_UNITS)
     u = stake(p["edge"], p["price"]) * bucket_mult(p)
     u = max(0.5, min(MAX_UNITS, round(u * 2) / 2))
     return max(0.5, round(u / 2 * 2) / 2) if "⚠️" in (p.get("tag") or "") or p.get("corr") or review_rule(p)[0] == "ready" else u
+
+
+def cap_keys(p):
+    """[(state key, cap)] a bet's units count towards: its game, and its sport's day. Racing has no caps."""
+    lg, out = p.get("log") or {}, []
+    if not (lg.get("sport_key") and p.get("start")):
+        return out
+    if GAME_CAP and (lg.get("ev") or p.get("game")):
+        out.append((f"cap|g|{lg.get('ev') or p['game']}", GAME_CAP))
+    if SLATE_CAPS.get(lg["sport_key"]):
+        day = datetime.fromisoformat(p["start"].replace("Z", "+00:00")).astimezone(ZoneInfo("Australia/Melbourne")).date()
+        out.append((f"cap|s|{lg['sport_key']}|{day}", SLATE_CAPS[lg["sport_key"]]))
+    return out
+
+
+def cap_stake(p, state):
+    """Stake after the caps: trimmed to the room left, 0 = no room. A bet that already alerted keeps its first stake."""
+    old = state.get(p["key"]) or state.get(p.get("ck") or "") or {}
+    if old.get("u") and not old.get("held"):
+        return old["u"]
+    u = pstake(p)
+    for k, cap in cap_keys(p):
+        u = min(u, cap - (state.get(k) or {}).get("used", 0))
+    return u if u >= 0.5 else 0
+
+
+def book_stake(p, state, now):
+    """Count a posted bet's units towards its caps, once per bet."""
+    old = state.get(p["key"]) or state.get(p.get("ck") or "") or {}
+    if old.get("u") and not old.get("held"):
+        return
+    for k, _ in cap_keys(p):
+        state[k] = {"at": now.isoformat(), "edge": 0, "price": 0, "tag": "", "used": (state.get(k) or {}).get("used", 0) + pstake(p)}
 
 
 # Record to 13 Dec (912 bets): Unders beat the close 81% (CLV +4.2%), Overs 48% (+0.4%); Pinnacle-priced 75% (+3.4%);
@@ -820,6 +873,7 @@ def bet_of_day(now, state):
         cands.sort(key=lambda p: (bool((p["log"] or {}).get("desc")) and bool(p.get("why")), p["edge"]), reverse=True)
         if cands:
             p = cands[0]
+            p["u"] = (state.get(p["key"]) or state.get(same_bet(p) or "") or {}).get("u")   # same stake it alerted at
             pick = {"date": day, "sel": p["sel"], "game": p.get("game", ""), "lg": p.get("lg", ""), "start": p["start"],
                     "price": p["price"], "book": p["book"], "edge": p["edge"], "emoji": p["emoji"],
                     "why": (p.get("why") or [""])[0], "add": p.get("add")}
@@ -1134,13 +1188,21 @@ def main():
             if p.get("start") and started(p["start"], datetime.now(timezone.utc)):   # sending takes a while: check the clock again
                 print(f"skipped (starting): {p['sel']}")
                 continue
+            p["u"] = cap_stake(p, state)
+            if not p["u"]:   # its game or day is already full: not posted, but logged as held so it still gets graded
+                p["u"] = None
+                p["held"] = p["silent"] = p["capped"] = True
+                print(f"capped (enough units on this game or day): {p['sel']}")
+                sent.append(p)
+                continue
             lg = f" ({p['lg']})" if p.get("lg") else ""
             sm = steam(p.get("src_item")) if steamed(p.get("src_item")) else {}
             title = ("⬆️ Better price · " if p.get("again") else "⚡ Sharp move · " if sm else "💰 ") + f"+{p['edge']:.1f}% · {p['sel']}"
             shown = datetime.now(MEL).strftime("%-I:%M%p").lower()
             lines = [f"{p['emoji']} {p['game']}{lg} · {tip(p['start'])}",
                      f"${p['price']:.2f} at {p['book']} at {shown} · {pstake(p):g}U · {p['sub']} · min ${min_price(p):.2f}"
-                     + (" · ½ stake (same-game " + (p.get("log") or {}).get("side", "") + ")" if p.get("corr") else "")
+                     + (" · ½ stake (same-game " + (p.get("log") or {}).get("side", "") + ")" if p.get("corr") and pstake(p) < BASE_UNITS
+                        and (p.get("log") or {}).get("sport_key") != "americanfootball_nfl" else "")
                      + (f"\n⚡ The sharp price came in from ${sm['from']:.2f} in the last few hours"
                         + (f" and {p['book']} hasn't moved yet. Get on before it does." if sm.get("stale") else ".")
                         if sm else "")] + p.get("why", [])
@@ -1232,6 +1294,7 @@ def main():
                 continue
             if push(title, lines, click=SITE + "/odds.html", actions=acts):
                 sent.append(p)
+                book_stake(p, state, now)
             # app alerts: props by league to Daily card + VIP; game bets and racing value to VIP
             prop = bool((p.get("log") or {}).get("desc"))
             cat = "racing" if p["emoji"] in ("🏇", "🐕") else (str(p.get("lg") or "").lower() if prop else "games")
@@ -1263,6 +1326,7 @@ def main():
             state[p["key"]] = {"edge": p["edge"], "price": p["price"], "tag": p["tag"], "at": now.isoformat(),
                                **({"gem": p["gem"]["verdict"]} if p.get("gem") else {}),   # racing: Gemini's call, graded by racing_log.py
                                **({"cv": p["da"]["debate"]["claude"]["verdict"]} if (p.get("da") or {}).get("debate") else {}),   # bet of the day needs Claude's BACK
+                               **({"u": pstake(p)} if p.get("log") and not p.get("held") else {}),   # stake posted: a re-alert keeps it
                                **({"silent": True} if p.get("silent") else {}),   # both AIs PASS: nobody was alerted
                                **({"held": True} if p.get("held") else {})}   # Gemini PASS: not posted to Discord
             if p.get("ck"):
