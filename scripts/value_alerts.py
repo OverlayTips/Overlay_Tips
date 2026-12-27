@@ -40,6 +40,7 @@ NEWS_MIN_UNITS = float(os.environ.get("NEWS_MIN_UNITS", "2"))   # late news chec
 GEMINI_HOLD_PROPS = os.environ.get("GEMINI_HOLD_PROPS", "0") == "1"   # Gemini PASS on a prop: hold it (1) or just flag it (0)
 GEMINI_PER_DAY = int(os.environ.get("GEMINI_PER_DAY", "200"))   # Gemini calls a day from the alerts (free tier cap is per day)
 BOTH_PASS_SILENT = os.environ.get("BOTH_PASS_SILENT", "1") != "0"   # Gemini AND Claude end on PASS: no alert to anyone, just logged
+CLAUDE_BACK_ONLY = os.environ.get("CLAUDE_BACK_ONLY", "1") != "0"   # only post bets Claude says BACK to (to 27 Dec: BACK beat the close 88%, PASS 59% and -11.6U)
 CLAUDE_PER_DAY = int(os.environ.get("CLAUDE_PER_DAY", "150"))   # Claude debate calls a day (caps the Anthropic bill)
 MIN_FORM = float(os.environ.get("MIN_FORM", "0.6"))   # player props: he must have landed this side in 60%+ of his last 15
 MIN_FORM_GAMES = 3
@@ -84,6 +85,9 @@ DRIFT_PCT = float(os.environ.get("DRIFT_PCT", "3"))      # sharp price drifting 
 EARLY_HOURS = float(os.environ.get("EARLY_HOURS", "12"))
 EARLY_MIN = float(os.environ.get("EARLY_MIN", "6"))
 EARLY_HOLD = os.environ.get("EARLY_HOLD", "1") != "0"
+# Record to 27 Dec: FanDuel-priced bets -21.6U over 204 (beat the close 80%, but not paying); Pinnacle-priced +117.7U.
+# Every prop needs Pinnacle's line now. FanDuel ones still get logged as skips, so they keep being graded on CLV.
+PROPS_PIN_ONLY = os.environ.get("PROPS_PIN_ONLY", "1") != "0"
 OVERS_PIN_ONLY = os.environ.get("OVERS_PIN_ONLY", "1") != "0"
 # Unders: late news (limits lifted, teammates out, a starting spot) mostly pushes numbers up, so Unders bleed CLV
 UNDER_EDGE = float(os.environ.get("UNDER_EDGE", "4.5"))
@@ -225,6 +229,8 @@ def refine(p, form=None, ladder=False):
     st, rid = review_rule(p)
     if st == "live":   # weekly model review rule Jayden said yes to
         return f"model review {rid} (approved rule)"
+    if PROPS_PIN_ONLY and lg.get("desc") and str(lg.get("src") or "").replace("hot-", "") == "fd":
+        return "prop priced off FanDuel only (props need Pinnacle)"
     why = clv_rules(p)
     if why:
         return why
@@ -800,7 +806,8 @@ def bet_of_day(now, state):
         for p in collect(now):
             if not p.get("log") or not p.get("start") or not (1.55 <= p["price"] <= 3.2) or p["edge"] < 3:
                 continue
-            if (state.get(p["key"]) or state.get(same_bet(p) or "") or {}).get("silent"):   # both AIs said PASS
+            st = state.get(p["key"]) or state.get(same_bet(p) or "") or {}
+            if st.get("silent") or (CLAUDE_BACK_ONLY and st.get("cv") != "back"):   # the AIs passed, or Claude hasn't backed it
                 continue
             try:
                 mins = (datetime.fromisoformat(p["start"].replace("Z", "+00:00")) - now).total_seconds() / 60
@@ -966,7 +973,7 @@ def race_morning(now, state):
 LOOSE = False   # set only while the founder top-up gathers candidates
 LOOSE_MIN = float(os.environ.get("FOUNDER_LOOSE_MIN", "2"))          # top-up: min % value v the Aussie market
 LOOSE_SHARP_MIN = float(os.environ.get("FOUNDER_LOOSE_SHARP", "-3"))  # top-up: skip if this far below the sharp line
-FOUNDER_MIN = int(os.environ.get("FOUNDER_MIN", "2"))            # founders get at least this many props a day
+FOUNDER_MIN = int(os.environ.get("FOUNDER_MIN", "0"))            # top founders up to this many props a day (0 = off, Dec 2026: quality over quantity)
 FOUNDER_FLOOR_HOUR = int(os.environ.get("FOUNDER_FLOOR_HOUR", "7"))   # Melbourne: top up from 10am if short
 
 
@@ -1086,10 +1093,6 @@ def main():
         print(f"::warning::couldn't read mutes: {e}")
         mute = set()
     try:
-        bet_of_day(now, state)
-    except Exception as e:
-        print(f"::warning::bet of the day failed: {e}")
-    try:
         race_morning(now, state)
     except Exception as e:
         print(f"::warning::racing morning push failed: {e}")
@@ -1207,15 +1210,23 @@ def main():
             # its PASS is a flag only now (GEMINI_HOLD_PROPS=1 brings the hold back). Racing PASS still holds.
             p["held"] = (p.get("gem") or {}).get("verdict") == "pass" \
                 or (GEMINI_HOLD_PROPS and ((p.get("da") or {}).get("ai") or {}).get("verdict") == "pass")
-            if BOTH_PASS_SILENT and ((p.get("da") or {}).get("debate") or {}).get("final") == "pass":
+            db = (p.get("da") or {}).get("debate") or {}
+            cv = (db.get("claude") or {}).get("verdict")
+            if (BOTH_PASS_SILENT and db.get("final") == "pass") or (CLAUDE_BACK_ONLY and cv == "pass"):
                 # logged as held (graded, not in the public record), so we can see if skipping these was right
                 p["held"] = p["silent"] = True
-                print(f"silent (Gemini and Claude both PASS): {p['sel']}")
+                print(f"silent ({'Gemini and Claude both' if db.get('final') == 'pass' else 'Claude'} PASS): {p['sel']}")
                 sent.append(p)
                 continue
+            # no call from Claude (API down, daily cap, no Gemini call to argue with): not posted, but Jayden still
+            # gets it on his own channel, so an outage can't stop the alerts without him noticing
+            no_call = CLAUDE_BACK_ONLY and bool(p.get("log")) and cv != "back"
+            if no_call:
+                p["held"] = True
             if p["held"]:
-                print(f"held from Discord (Gemini PASS): {p['sel']}")
-                if TOPIC and _push(TOPIC, "🙈 Held (Gemini PASS) · " + title, lines, click=SITE + "/odds.html", actions=acts):
+                hw = "no call from Claude" if no_call else "Gemini PASS"
+                print(f"held from Discord ({hw}): {p['sel']}")
+                if TOPIC and _push(TOPIC, f"🙈 Held ({hw}) · " + title, lines, click=SITE + "/odds.html", actions=acts):
                     sent.append(p)
                 continue
             if push(title, lines, click=SITE + "/odds.html", actions=acts):
@@ -1250,6 +1261,7 @@ def main():
         for p in sent:
             state[p["key"]] = {"edge": p["edge"], "price": p["price"], "tag": p["tag"], "at": now.isoformat(),
                                **({"gem": p["gem"]["verdict"]} if p.get("gem") else {}),   # racing: Gemini's call, graded by racing_log.py
+                               **({"cv": p["da"]["debate"]["claude"]["verdict"]} if (p.get("da") or {}).get("debate") else {}),   # bet of the day needs Claude's BACK
                                **({"silent": True} if p.get("silent") else {}),   # both AIs PASS: nobody was alerted
                                **({"held": True} if p.get("held") else {})}   # Gemini PASS: not posted to Discord
             if p.get("ck"):
@@ -1288,6 +1300,10 @@ def main():
                 json.dump(old + [r for r in rows if r["id"] not in seen_ids], f)
     except Exception as e:
         print(f"::warning::couldn't log skipped bets: {e}")
+    try:   # after the alerts, so today's bets already have Claude's call
+        bet_of_day(now, state)
+    except Exception as e:
+        print(f"::warning::bet of the day failed: {e}")
     try:
         founder_floor(now, state, mute)
     except Exception as e:
