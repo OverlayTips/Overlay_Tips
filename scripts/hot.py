@@ -244,7 +244,11 @@ ROLE_MIN_GAMES = 6      # need this many games in the new role before the form c
 ROLE_MIN_SHIFT = 6.0    # minutes a game: the size of change that counts as a new role (and 20%+)
 
 
-def role_window(gs, sport="basketball_nba"):
+NFL_ROLE_SHARE = 0.5                          # NFL: carries / targets / attempts jump around more, so a bigger share...
+NFL_ROLE_SHIFT = {7: 6.0, 10: 4.0, 13: 2.5}   # ...and this many more or fewer a game (pass attempts, carries, targets)
+
+
+def role_window(gs, sport="basketball_nba", mk=None):
     """His form window (last FORM_N games), cut back to just the games since a role change on the same team:
     e.g. moved into the starting five three weeks ago, or lost his starting spot. Without this, the older
     games in the window come from a different role and skew the hit rate.
@@ -252,16 +256,18 @@ def role_window(gs, sport="basketball_nba"):
     games before them (6+ min and 20%+), and that holds game by game (at least 80% of the new games sit on
     the new side), not just one big night. Picks the longest such run so the sample stays as big as possible.
     Returns (games, role): role = {"from": old avg min, "to": new avg min, "g": games in the new role} or None.
-    Basketball only (NFL logs have no minutes)."""
+    NFL (needs mk): same rule on the workload that drives the stat, since the logs have no minutes."""
     w = gs[:FORM_N]
-    if sport not in ("basketball_nba", "basketball_nbl") or len(w) < ROLE_MIN_GAMES + 3:
+    ui, what = NFL_USE.get(mk, (None, None)) if sport == "americanfootball_nfl" else (3, None)
+    if ui is None or sport not in ("basketball_nba", "basketball_nbl", "americanfootball_nfl") or len(w) < ROLE_MIN_GAMES + 3:
         return w, None
-    mins = [g[3] for g in w]
+    shift, share = (NFL_ROLE_SHIFT[ui], NFL_ROLE_SHARE) if what else (ROLE_MIN_SHIFT, 0.2)
+    mins = [g[ui] or 0 for g in w]
     avg = lambda xs: sum(xs) / len(xs)
     best = None
     for k in range(ROLE_MIN_GAMES, len(w) - 2):   # 3+ old-role games to compare against
         new, old = avg(mins[:k]), avg(mins[k:])
-        if abs(new - old) < max(ROLE_MIN_SHIFT, 0.2 * old):
+        if abs(new - old) < max(shift, share * old):
             continue
         mid, up = (new + old) / 2, new > old
         side = sum(1 for m in mins[:k] if (m > mid) == up)
@@ -274,7 +280,7 @@ def role_window(gs, sport="basketball_nba"):
     if not best:
         return w, None
     _, k, old, new = best
-    return w[:k], {"from": round(old, 1), "to": round(new, 1), "g": k}
+    return w[:k], {"from": round(old, 1), "to": round(new, 1), "g": k, **({"what": what} if what else {})}
 
 
 WO_MIN_MINS, WO_MIN_GAMES = 20, 3   # teammate counts if he averages 20+ min over 3+ games this season
@@ -415,6 +421,37 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                                         spreads.get(ev["id"], {}).get(tm))
         return proj_cache[pk]
 
+    nm = None   # NFL: projected workload x rate x matchup (nfl_model.py), blended into form the way the NBA one is
+    if nfl:
+        try:
+            import nfl_model as nm
+            from player_stats import norm as _nn
+            nfl_out, nfl_team, nfl_def = {_nn(n) for n in out or ()}, {}, {}
+            for k, pl in players.items():
+                nfl_team.setdefault(pl.get("team"), {})[k] = pl
+            nfl_pace = nm.context(players)
+        except Exception as e:
+            print(f"::warning::NFL projection off: {type(e).__name__} {e}")
+            nm = None
+
+    def nfl_project(p, desc, ev, gs, form, mk, f, pt, opp):
+        """{"n", "l5", "l10", "what", "why", "mean", "over", "pace"} for tonight, or None (form stays as it was)."""
+        if not nm:
+            return None
+        try:
+            if mk not in nfl_def:
+                nfl_def[mk] = nm.defence(players, mk, f)
+            pk, tm = by.get(desc, ""), p.get("team")
+            spr = glines.get(ev["id"], ({}, None))[0]
+            name = next((n for n in (ev["home_team"], ev["away_team"]) if teams.get(n) == tm), None)
+            vol = nm.volume(p, gs, mk, {k: v for k, v in nfl_team.get(tm, {}).items() if k != pk}, nfl_out, spr.get(name))
+            pc = nm.pace(nfl_pace, tm, opp)
+            r = nm.project(form, mk, f, pt, vol, nfl_def[mk].get((opp, nm.pos_of(p))), pc)
+            return {**vol, "mean": round(r[0], 1), "over": round(r[1], 3), "pace": pc} if r else None
+        except Exception as e:
+            print(f"::warning::NFL projection failed for {desc}: {type(e).__name__} {e}")
+            return None
+
     def role_up(p, gs, proj):
         """Why an Under is a pass tonight, or None: his role looks bigger than the games the under record is built on."""
         if not mx:
@@ -503,7 +540,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
             if len(gs) < (4 if sport == "americanfootball_nfl" else MIN_GAMES) or (now.date() - datetime.fromisoformat(gs[0][0]).date()).days > 45:
                 continue   # not enough games, or nothing recent (injured / last season)
             label, f = ST[mk]
-            l10, role = role_window(gs, sport)   # last 15, or just the games since a role change
+            l10, role = role_window(gs, sport, mk)   # last 15, or just the games since a role change
             l5 = gs[:5]
             hit = lambda xs: sum(1 for g in xs if f(g) > pt)
             h10, h5, hs = hit(l10), hit(l5), hit(gs)
@@ -559,6 +596,9 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                     sd = max((sum((v - avgv) ** 2 for v in vals) / max(1, len(vals) - 1)) ** 0.5, 0.9 * math.sqrt(max(mean, 0.5)), 0.8)
                     p_model = 1 - 0.5 * (1 + math.erf((pt - mean) / sd / math.sqrt(2)))
                     p_form = 0.5 * p_form + 0.5 * min(0.97, max(0.03, p_model))
+            np = nfl_project(p, desc, ev, gs, l10, mk, f, pt, opp) if nfl else None
+            if np:
+                p_form = 0.5 * p_form + 0.5 * min(0.97, max(0.03, np["over"]))
             if wo:   # tonight he plays without that teammate: lean the form chance toward those games
                 p_form = (wo["hit"][0] + WO_PRIOR * p_form) / (wo["hit"][1] + WO_PRIOR)
             p_hit = (h10 + hs + 1) / (len(l10) + len(gs) + 2)   # shown on the card as "Form"
@@ -592,8 +632,8 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
                 spr, tot = glines.get(ev["id"], ({}, None))
                 me = ev["home_team"] if p.get("team") == h else ev["away_team"] if p.get("team") == a else None
                 c = nfl_ctx(players, p, gs, mk, f, opp, (spr[me], tot) if me in spr and tot else None, dcache)
-                if c:
-                    item["nfl"] = c
+                if c or np:
+                    item["nfl"] = {**(c or {}), **({"proj": np} if np else {})}
             # last meetings with tonight's opponent, this season then last season (newest first)
             meet = [g for g in gs if opp and g[1] == opp] + [g for g in p.get("p", []) if opp and g[1] == opp and g[3] > 0]
             if meet:
@@ -662,7 +702,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
             except Exception:
                 pass
         ccands += _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich,
-                        (lambda p, d, ev=ev: project(p, d, ev)) if mx else None, role_up if mx else None, pinsrc=pinsrc)
+                        (lambda p, d, ev=ev: project(p, d, ev)) if mx else None, role_up if mx else None, pinsrc=pinsrc, nfl_project=nfl_project if nfl else None)
     cands.sort(key=lambda x: (x["l10"][0] / x["l10"][1], x["l5"][0] / x["l5"][1], x["price"]), reverse=True)
     out, per = [], {}
     for c in cands:
@@ -705,7 +745,7 @@ def build(prop_events, stats, now, ts, out=(), sport="basketball_nba", ctx=None,
 COLD_MAX_PRICE = 3.0
 
 
-def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich=None, project=None, role_up=None, pinsrc=None):
+def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich=None, project=None, role_up=None, pinsrc=None, nfl_project=None):
     """Cold streaks: main-line unders the player has stayed under in 80%+ of his last 15.
     Needs a two-sided market (Pinnacle, or 3+ Aussie bookies pricing Over and Under) for a fair price.
     NBA: skipped when his role looks bigger tonight (starting, minutes up, or a minutes spike last game with the
@@ -729,7 +769,7 @@ def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich
                   f"{cb['now']:g} {cb['what']} vs {cb['pre']:g} before")
             continue
         label, f = ST[mk]
-        l10, role = role_window(gs, sport)
+        l10, role = role_window(gs, sport, mk)
         l5 = gs[:5]
         under = lambda xs: sum(1 for g in xs if f(g) < pt)
         u10, u5, us = under(l10), under(l5), under(gs)
@@ -749,6 +789,8 @@ def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich
         wn_eff = wn / 6
         p_form = (wh / wn * wn_eff + SHRINK * p_mkt) / (wn_eff + SHRINK)
         proj = project(p, desc) if project else None
+        opp = a if p.get("team") == h else h if p.get("team") == a else None
+        np = nfl_project(p, desc, ev, gs, l10, mk, f, pt, opp) if nfl_project else None
         if role_up and role_up(p, gs, proj):
             print(f"cold: pass {desc} Under {pt:g} {mk}: {role_up(p, gs, proj)}")
             continue
@@ -760,8 +802,9 @@ def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich
             sd = max((sum((v - avgv) ** 2 for v in vals) / max(1, len(vals) - 1)) ** 0.5, 0.9 * math.sqrt(max(mean, 0.5)), 0.8)
             p_under = 0.5 * (1 + math.erf((pt - mean) / sd / math.sqrt(2)))
             p_form = 0.5 * p_form + 0.5 * min(0.97, max(0.03, p_under))
+        if np:
+            p_form = 0.5 * p_form + 0.5 * min(0.97, max(0.03, 1 - np["over"]))
         prob = FORM_W[src] * p_form + (1 - FORM_W[src]) * p_mkt
-        opp = a if p.get("team") == h else h if p.get("team") == a else None
         vs = [g for g in gs if opp and g[1] == opp]
         item = {
             "player": p.get("n") or desc, "team": p.get("team"), "opp": opp, "lg": LEAGUE.get(sport, ""),
@@ -783,6 +826,8 @@ def _cold(ev, bestu, allp, allu, pin, players, by, teams, ST, sport, now, enrich
             item["h2h"] = [[g[0], g[1], g[2], f(g)] for g in meet[:3]]
         if enrich:
             enrich(item, p, gs, mk, f, opp, desc)
+        if np:
+            item["nfl"] = {**(item.get("nfl") or {}), "proj": np}
         key = (desc, mk)
         if key not in top or price > top[key]["price"]:
             top[key] = item

@@ -102,9 +102,10 @@ def _prop(v, side, pts):
                                           f"on {cb['now']:.0f} {cb.get('what', 'min')} vs {cb['pre']:.0f} before. "
                                           + ("His workload's about to go up, bad news for an Under" if not over
                                              else "Could still be on a limited workload")))
-    proj, mean = v.get("proj") or {}, v.get("mean")
+    np = (v.get("nfl") or {}).get("proj") or {}
+    proj, mean = v.get("proj") or {}, v.get("mean", np.get("mean"))
     if mean is not None and pt is not None and ((over and mean < pt) or (not over and mean > pt)):
-        pts.append((2, f"Our own minutes x rate projection has him at {mean} for tonight, {'under' if over else 'over'} the {pt}"))
+        pts.append((2, f"Our own {'workload' if np else 'minutes'} x rate projection has him at {mean} for tonight, {'under' if over else 'over'} the {pt}"))
     elif proj.get("min") and mins and proj["min"] < sum(mins) / len(mins) * 0.9:
         pts.append((1, f"Projected for ~{proj['min']:.0f} minutes, less than he's been playing"))
 
@@ -145,7 +146,7 @@ def _prop(v, side, pts):
         pts.append((1, "He's changed teams this season, older games came in a different role"))
     rl = v.get("role")
     if rl and rl.get("g", 99) < 10:
-        pts.append((1, f"His role changed {rl['g']} games ago ({rl['from']:.0f} to {rl['to']:.0f} min), "
+        pts.append((1, f"His role changed {rl['g']} games ago ({rl['from']:.0f} to {rl['to']:.0f} {rl.get('what') or 'min'}), "
                        f"so the form only rests on those {rl['g']} games"))
 
 

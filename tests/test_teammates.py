@@ -128,8 +128,8 @@ class Rule(unittest.TestCase):
         finally:
             va.FEEDS = old
 
-    def test_only_nba_props(self):
-        for lg in ({"sport_key": "americanfootball_nfl"}, {"sport_key": "basketball_nbl"}, {"desc": ""}, {"src": "news"}):
+    def test_only_nba_and_nfl_props(self):
+        for lg in ({"sport_key": "basketball_nbl"}, {"desc": ""}, {"src": "news"}):
             p = pick(MAXEY, avail({"Big Center": "Doubtful"}))
             p["log"].update(lg)
             self.assertIsNone(va.mates_rule(p), lg)

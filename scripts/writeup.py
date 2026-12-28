@@ -105,7 +105,7 @@ def writeup(it):
     rl = it.get("role")   # role change on the same team: the numbers above are new-role games only (hot.role_window)
     if rl and rl.get("g"):
         up = rl["to"] > rl["from"]
-        add(f"His role's changed: he's playing about {_num(round(rl['to']))} minutes a game over his last {rl['g']}, "
+        add(f"His role's changed: he's {'getting' if rl.get('what') else 'playing'} about {_num(round(rl['to']))} {rl.get('what') or 'minutes'} a game over his last {rl['g']}, "
             f"{'up' if up else 'down'} from {_num(round(rl['from']))} before that, so these numbers only count games "
             f"in the new role.")
     cb = it.get("comeback")   # back from a stint out, minutes still below where they were (hot.comeback)
@@ -172,6 +172,12 @@ def writeup(it):
         if u.get("catch") is not None:
             s += f", and he catches {u['catch']}% of his targets"
         add(s + ".")
+    np = nf.get("proj")   # projected workload and average tonight (nfl_model.py)
+    if np and num:
+        s = f"We project about {_num(np['n'])} {np['what']} tonight, for {_num(np['mean'])} {stat}"
+        right = np["mean"] < pt if under else np["mean"] > pt
+        add(s + (", the right side of this line." if right else f", which is the wrong side of the {_num(pt)} line."))
+        score += 1 if right else -1
     sec = "Matchup"
     df = nf.get("def")
     if df:
@@ -325,7 +331,7 @@ def prop_item(o, stats, sport_key, ctx=None):
         return None
     under = side == "Under"
     hit = lambda xs: sum(1 for g in xs if (f(g) < pt if under else f(g) > pt))
-    l10, role = hot.role_window(gs, sport_key)
+    l10, role = hot.role_window(gs, sport_key, mk)
     l5 = gs[:5]
     opp = next((a for a in abbrs if a and a != p.get("team")), None)
     meet = [g for g in gs if opp and g[1] == opp] + [g for g in p.get("p", []) if opp and g[1] == opp and g[3] > 0]

@@ -120,14 +120,19 @@ def second_sharp(p):
 MATES_GATE = os.environ.get("MATES_GATE", "1") != "0"
 MATES_HOURS = float(os.environ.get("MATES_HOURS", "12"))   # no earlier than this, sharp moves included (EARLY_HOURS already holds the rest)
 MATES_GAMES = int(os.environ.get("MATES_GAMES", "5"))     # games without the missing teammates needed to judge him on
+MATES_GAMES_NFL = int(os.environ.get("MATES_GAMES_NFL", "3"))   # same for the NFL, where a whole season is 17
+MATES_SPORTS = {"basketball_nba", "americanfootball_nfl"}
 
 
 def mates_rule(p):
-    """NBA props: why the teammate picture stops this one, or None. "waiting on" / "held till" = it comes back every run."""
+    """NBA + NFL props: why the teammate picture stops this one, or None. "waiting on" / "held till" = it comes back every run."""
     lg, v = p.get("log") or {}, p.get("src_item") or {}
-    if not (MATES_GATE and lg.get("desc") and lg.get("sport_key") == "basketball_nba") or lg.get("src") == "news":
+    if not (MATES_GATE and lg.get("desc") and lg.get("sport_key") in MATES_SPORTS) or lg.get("src") == "news":
         return None
     m = v.get("mates")
+    nfl = lg["sport_key"] == "americanfootball_nfl"
+    if not m and nfl:
+        return feed_hold(lg["sport_key"], p.get("start")) or "waiting on teammate info (not available for him)"
     if not m:   # couldn't check: only go once his lineup's confirmed
         t, av = v.get("team") or (v.get("prop") or {}).get("team"), availability()
         if t and av is not None and t in av.confirmed:
@@ -145,8 +150,9 @@ def mates_rule(p):
             return "waiting on " + ", ".join(f"{x['n']} ({x['s']})" for x in m["doubt"])
     if m.get("out"):
         who, (h, n) = ", ".join(x["n"] for x in m["out"]), m.get("wo") or [0, 0]
-        if n < MATES_GAMES:
-            return f"waiting on more games without {who} ({n}, needs {MATES_GAMES})"
+        need = MATES_GAMES_NFL if nfl else MATES_GAMES
+        if n < need:
+            return f"waiting on more games without {who} ({n}, needs {need})"
         if h / n < MIN_FORM:
             return f"doesn't land enough without a main teammate ({h}/{n} without {who})"
     return None

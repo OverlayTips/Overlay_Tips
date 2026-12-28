@@ -631,6 +631,8 @@ def main():
         try:   # who's out or in doubt on his team, and how he goes without them (value_alerts.py holds props on it)
             import teammates
             print(f"teammates: checked {sum(teammates.annotate(hj.get(k), stats.get('nba') or {}, avail) for k in ('value', 'news'))} hot props")
+            nl = (nfl_outs(), nfl_questionable())
+            print(f"teammates: checked {sum(teammates.annotate(hj.get(k), stats.get('nfl') or {}, None, 'americanfootball_nfl', nl) for k in ('value', 'news'))} NFL hot props")
         except Exception as e:
             print(f"::warning::teammate check (hot) failed: {type(e).__name__} {e}")
         try:   # NBL box scores stopped updating (e.g. API-Sports plan lapsed): value_alerts.py holds NBL props till they're back
@@ -750,6 +752,8 @@ def main():
         try:   # same teammate check for the odds-tracker props
             import teammates
             print(f"teammates: checked {teammates.annotate(summary['overlays'], stats.get('nba') or {}, avail)} odds-tracker props")
+            nl = (nfl_outs(), nfl_questionable())
+            print(f"teammates: checked {teammates.annotate(summary['overlays'], stats.get('nfl') or {}, None, 'americanfootball_nfl', nl)} NFL odds-tracker props")
         except Exception as e:
             print(f"::warning::teammate check (overlays) failed: {type(e).__name__} {e}")
         try:   # racing value: Betfair back price over the Hub's rated price (needs a fresh racing upload)

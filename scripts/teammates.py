@@ -56,6 +56,51 @@ def look(desc, side, point, mk, game, stats, avail):
     return r
 
 
+NFL_QB, NFL_CARRIES, NFL_TARGETS, NFL_GAMES = 20, 8, 6, 3   # what makes an NFL teammate a main one (a game, over 3+ games)
+
+
+def look_nfl(desc, side, point, mk, game, stats, outs, ques):
+    """look() for an NFL prop, from the designations + inactives (nfl_alerts.py). Main teammates = the starting QB, plus the
+    players sharing this job: 8+ carries a game for rushing props, 6+ targets for passing and catching props.
+    outs: names out / doubtful / inactive. ques: names listed questionable and not confirmed active yet. "ok" is never
+    True: a doubt clears by itself once the inactives are in, about 90 minutes before kick-off."""
+    import hot
+    from player_stats import norm
+    players, teams = stats.get("players") or {}, stats.get("teams") or {}
+    pk = (stats.get("by") or {}).get(desc, "")
+    p = players.get(pk)
+    if not p or not p.get("team") or mk not in hot.NFL_STAT or side not in ("Over", "Under") or not isinstance(point, (int, float)):
+        return None
+    out_k, q_k = {norm(n) for n in outs or ()}, {norm(n) for n in ques or ()}
+    rush, avg = hot.NFL_USE[mk][0] == 10, lambda xs: sum(xs) / len(xs) if xs else 0
+    doubt, out, gone = [], [], []
+    for k, q in players.items():
+        if q.get("team") != p["team"] or not (k in out_k or k in q_k):
+            continue
+        gs = [g for g in q.get("g", []) if g[-1] == p["team"] or not isinstance(g[-1], str)]
+        att, car, tgt = (avg([g[i] or 0 for g in gs]) for i in (7, 10, 13))
+        main = att >= NFL_QB or (q.get("pos") != "QB" and (car >= NFL_CARRIES if rush else tgt >= NFL_TARGETS))
+        if k != pk and (len(gs) < NFL_GAMES or not main):
+            continue
+        row = {"n": q.get("n"), "s": "Out" if k in out_k else "Questionable", "min": round(max(att, car, tgt))}
+        if k not in out_k:
+            doubt.append(row)
+        elif k != pk:
+            out.append(row)
+            gone.append({(g[0], g[1]) for g in gs if (g[7] or 0) + (g[10] or 0) + (g[13] or 0) > 0})
+    names = [x.strip() for x in str(game or "").replace(" @ ", " v ").split(" v ")]
+    mine, _ = hot.team_games(p, p.get("g", []), *([teams.get(n) for n in names] + [None, None])[:2], "americanfootball_nfl")
+    mine = hot.clean_games(mine, "americanfootball_nfl", p.get("pos"))
+    f = hot.NFL_STAT[mk][1]
+    r = {"team": p["team"], "ok": False, "doubt": sorted(doubt, key=lambda x: -x["min"]), "out": sorted(out, key=lambda x: -x["min"])}
+    if out:
+        apart = [g for g in mine if not any((g[0], g[1]) in d for d in gone)][:WO_MAX]
+        rest = [g for g in mine if any((g[0], g[1]) in d for d in gone)]
+        mean = lambda xs: round(avg([f(g) for g in xs]), 1) if xs else None
+        r.update(wo=[sum(1 for g in apart if (f(g) < point if side == "Under" else f(g) > point)), len(apart)], avg=mean(apart), **{"with": mean(rest)})
+    return r
+
+
 def _names(rows, tag=False):
     xs = [x["n"] + (f" ({DOUBT.get(x['s'], x['s'].lower())})" if tag else "") for x in rows]
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
@@ -80,15 +125,16 @@ def words(m, player, side):
     return "🚑 Teammates: " + " ".join(bits) if bits else ""
 
 
-def annotate(rows, stats, avail):
-    """Adds "mates" to each NBA player prop in a list (Hot stats items or odds-tracker overlays) and the paragraph to its write-up."""
+def annotate(rows, stats, avail, sport="basketball_nba", nfl_lists=((), ())):
+    """Adds "mates" to each player prop from this league (NBA, or NFL with nfl_lists = (outs, questionable)) in a list (Hot stats items or odds-tracker overlays) and the paragraph to its write-up."""
     n = 0
     for o in rows or ():
-        if (o.get("sk") or o.get("sport_key")) != "basketball_nba" or not o.get("desc"):
+        if (o.get("sk") or o.get("sport_key")) != sport or not o.get("desc"):
             continue
         side = o.get("side") or "Over"   # Hot stats value props are all Overs
         try:
-            m = look(o["desc"], side, o.get("point"), str(o.get("mk") or "").replace("_alternate", ""), o.get("game"), stats, avail)
+            a = (o["desc"], side, o.get("point"), str(o.get("mk") or "").replace("_alternate", ""), o.get("game"), stats)
+            m = look(*a, avail) if sport == "basketball_nba" else look_nfl(*a, *nfl_lists)
         except Exception as e:
             print(f"::warning::teammate check failed for {o['desc']}: {type(e).__name__} {e}")
             m = None
