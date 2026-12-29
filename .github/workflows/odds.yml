@@ -141,6 +141,16 @@ jobs:
           ODDS_PAGE_PASSWORD: ${{ secrets.ODDS_PAGE_PASSWORD }}
         run: python scripts/exchange_test.py
 
+      - name: NBA points + threes SGM test (background only, never alerts; one summary at the end)
+        if: env.RUN == 'true' && env.PW_SET == 'true'
+        continue-on-error: true
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          ODDS_ALERTS_KEY: ${{ secrets.ODDS_ALERTS_KEY }}
+          ODDS_PAGE_PASSWORD: ${{ secrets.ODDS_PAGE_PASSWORD }}
+          SGM_LIST: "1"   # one list a morning to Jayden only, combos to price-check in the bookie's app; "0" = off
+        run: python scripts/sgm_test.py
+
       - name: Discord roles (members' roles follow their plan)
         if: env.RUN == 'true'
         continue-on-error: true
@@ -195,6 +205,7 @@ jobs:
           if [ -f bet_log.json ]; then cp bet_log.json .git-tmp/; fi   # tracker's own bet log (encrypted)
           if [ -f alt_log.json ]; then cp alt_log.json .git-tmp/; fi   # NBA alt lines test (encrypted)
           if [ -f exchange_log.json ]; then cp exchange_log.json .git-tmp/; fi   # Novig + ProphetX test (encrypted)
+          if [ -f sgm_log.json ]; then cp sgm_log.json .git-tmp/; fi   # NBA SGM test (encrypted)
           if [ -f record.json ]; then cp record.json .git-tmp/; fi     # public Tracker record page (started bets only)
           if [ -f racing_log.json ]; then cp racing_log.json .git-tmp/; fi         # racing picks log (encrypted)
           if [ -f racing_record.json ]; then cp racing_record.json .git-tmp/; fi   # public Racing record (past races only)
